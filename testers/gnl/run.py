@@ -10,6 +10,7 @@ count the bytes read and make read() fail on purpose. Apple ld64 has no
 --wrap: on macOS those checks (and the per-call malloc tracking) are skipped.
 """
 
+import copy
 import itertools
 import os
 import random
@@ -177,7 +178,11 @@ class Ctx:
         self.lock = threading.Lock()
         self.slow_lock = threading.Lock()   # one slow rerun at a time
         self.slow = []          # runs that needed the rerun (group)
-        self.hang_seen = False  # a rerun timed out too: no more reruns
+        # shared by the copies of this Ctx the groups run with (in threads)
+        self.hang = threading.Event()   # a rerun timed out: no more reruns
+        self.slots = threading.BoundedSemaphore(cpu_count())  # programs
+        self.key_locks = {}     # one compile per runner
+        self.stopping = threading.Event()   # Ctrl-C: start nothing more
         self.wrap_noted = False
         self.fx = make_fixtures()
         self.fxdir = ws.tmp("fixtures")
@@ -190,9 +195,18 @@ class Ctx:
         return os.path.join(self.fxdir, name)
 
     def binary(self, bs, bonus=False, asan=False):
+        if self.stopping.is_set():
+            raise KeyboardInterrupt
         key = (bs, bonus, asan)
-        if key in self.bins or key in self.errors:
-            return self.bins.get(key)
+        with self.lock:
+            klock = self.key_locks.setdefault(key, threading.Lock())
+        with klock:
+            if key in self.bins or key in self.errors:
+                return self.bins.get(key)
+            with self.slots:
+                return self._compile(key, bs, bonus, asan)
+
+    def _compile(self, key, bs, bonus, asan):
         files = BONUS if bonus else MAND
         srcs = [self.ws.path(f) for f in files if f.endswith(".c")]
         out = self.ws.tmp(f"runner_{bs}_{'b' if bonus else 'm'}"
@@ -225,33 +239,52 @@ class Ctx:
         b = self.binary(bs, bonus, asan)
         if not b:
             return None, [], {}, None
-        if self.timeouts >= MAX_TIMEOUTS:
-            return NOT_RUN, [], {}, None
         out = self.ws.tmp(f"out_{next(self.counter)}")
         cmd = [b, mode, out, *map(str, margs)]
         leaks = None
+        # checked again once a slot is free: the group may have stopped
+        # (2 timeouts) while this run was waiting
+        with self.slots:
+            if self.stopping.is_set():
+                raise KeyboardInterrupt
+            if self.timeouts >= MAX_TIMEOUTS:
+                return NOT_RUN, [], {}, None
+            if vg:
+                # without --track-origins first (about twice as fast); a
+                # run that is not clean runs again with it, for the report
+                res, leaks = core.valgrind(cmd, cwd=self.ws.root, stdin=stdin,
+                                           timeout=VG_TIMEOUT, origins=False)
+                if res is not None and not res.timed_out and \
+                        (res.crashed or not leaks.clean):
+                    res, leaks = core.valgrind(cmd, cwd=self.ws.root,
+                                               stdin=stdin,
+                                               timeout=VG_TIMEOUT)
+            else:
+                res = core.run(cmd, cwd=self.ws.root, stdin=stdin,
+                               timeout=TIMEOUT, env=RUN_ENV)
         if vg:
-            res, leaks = core.valgrind(cmd, cwd=self.ws.root, stdin=stdin,
-                                       timeout=VG_TIMEOUT)
-            if res is not None and res.timed_out and not self.hang_seen:
-                res, out, leaks = self.rerun_alone(b, bs, mode, margs, stdin,
-                                                   vg=True)
+            if res is not None and res.timed_out and not self.hang.is_set():
+                res, out, leaks = self.rerun_alone(
+                    b, bs, mode, margs, stdin, (res, out, leaks), vg=True)
         else:
-            res = core.run(cmd, cwd=self.ws.root, stdin=stdin,
-                           timeout=TIMEOUT, env=RUN_ENV)
-            if res.timed_out and not self.hang_seen:
-                res, out, _ = self.rerun_alone(b, bs, mode, margs, stdin)
+            if res.timed_out and not self.hang.is_set():
+                res, out, _ = self.rerun_alone(b, bs, mode, margs, stdin,
+                                               (res, out, None))
         if res is not None and res.timed_out:
             with self.lock:
                 self.timeouts += 1
         items, info = parse_out(out)
         return res, items, info, leaks
 
-    def rerun_alone(self, b, bs, mode, margs, stdin, vg=False):
+    def rerun_alone(self, b, bs, mode, margs, stdin, first, vg=False):
         """A run timed out: slow, or looping? Run it again, one rerun at a
-        time, with a longer limit. -> (Run, output file, Leaks or None)."""
+        time, with a longer limit. -> (Run, output file, Leaks or None).
+        first: the timed out run, kept when another rerun has meanwhile
+        shown that the code hangs."""
         leaks = None
-        with self.slow_lock:
+        with self.slow_lock, self.slots:
+            if self.hang.is_set():
+                return first
             out = self.ws.tmp(f"out_{next(self.counter)}")
             cmd = [b, mode, out, *map(str, margs)]
             if vg:
@@ -264,7 +297,7 @@ class Ctx:
         what = os.path.basename(str(margs[0])) if margs else ""
         with self.lock:
             if res is None or res.timed_out:
-                self.hang_seen = True
+                self.hang.set()
             else:
                 self.slow.append(f"{bs_name(bs)}  {mode} {what}"
                                  f"{' (valgrind)' if vg else ''}: "
@@ -380,10 +413,10 @@ class Shown:
 
     def close(self, soft=False):
         if self.hidden:
-            if self.rep.current is not None:
-                self.rep.current[2] += self.hidden
-            print(core.red(f"  ... {self.hidden} more failing case(s) in "
-                           "this group (use --verbose to see all)"))
+            self.rep.silent_ko(self.hidden)
+            self.rep.echo(core.red(f"  ... {self.hidden} more failing "
+                                   "case(s) in this group (use --verbose to "
+                                   "see all)"))
         if self.not_run:
             more = len(self.hung) - 8
             name = (f"group stopped after {len(self.hung)} timeouts: "
@@ -444,15 +477,19 @@ def asan_report(err):
     return re.sub(r"/\S*/42next-gnl-[^/]+/(project/)?", "", text)
 
 
+def cpu_count():
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 2
+
+
 def parallel(func, jobs):
-    """func(job) for every job, several at a time, results in order."""
+    """func(job) for every job, several at a time, results in order. The
+    programs themselves wait for a free slot (Ctx.slots)."""
     if not jobs:
         return []
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        cpus = os.cpu_count() or 2
-    workers = max(1, min(len(jobs), cpus))
+    workers = max(1, min(len(jobs), cpu_count()))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(func, jobs))
 
@@ -1118,19 +1155,37 @@ def main():
             rep.check("get_next_line.c and get_next_line_utils.c present",
                       False, detail="cannot run the reading tests")
             return rep.finish()
-        if core.selected(args, "basic"):
-            group_basic(ctx)
-        if core.selected(args, "buffer_sizes"):
-            group_sizes(ctx, sizes)
-        if core.selected(args, "stdin"):
-            group_stdin(ctx, [1, 42, None])
-        if core.selected(args, "edge"):
-            group_edge(ctx)
-        if core.selected(args, "leaks"):
-            group_leaks(ctx)
-        if core.selected(args, "bonus"):
-            group_bonus(ctx)
+        todo = [(gid, fn) for gid, fn in (
+            ("basic", group_basic),
+            ("buffer_sizes", lambda c: group_sizes(c, sizes)),
+            ("stdin", lambda c: group_stdin(c, [1, 42, None])),
+            ("edge", group_edge), ("leaks", group_leaks),
+            ("bonus", group_bonus)) if core.selected(args, gid)]
+        run_groups(ctx, todo)
         return rep.finish()
+
+
+def run_groups(ctx, todo):
+    """The test groups run at the same time, each on a copy of ctx with its
+    own report, printed in the usual order. Ctx.slots keeps the number of
+    programs running at once to the number of CPUs, as before."""
+    def one(n, fn):
+        sub = copy.copy(ctx)
+        sub.rep = core.Recorder(ctx.rep.verbose)
+        # the macOS note on --wrap: once, in the first group
+        sub.wrap_noted = ctx.wrap_noted or n > 0
+        fn(sub)
+        return sub.rep
+
+    with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
+        jobs = [pool.submit(one, n, fn) for n, (_, fn) in enumerate(todo)]
+        try:
+            for job in jobs:
+                job.result().replay(ctx.rep)
+        except BaseException:
+            # Ctrl-C (the running programs got it too) or a tester bug
+            ctx.stopping.set()
+            raise
 
 
 def check_readme_algo(rep, project):

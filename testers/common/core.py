@@ -906,6 +906,23 @@ def _builds_with_clang(ws_dir, name):
     return res.rc == 0 and os.path.exists(os.path.join(ws_dir, name))
 
 
+def shared_object_note(rep, lib, so_path, name=None):
+    """A note, never a KO or a WARN (no subject sentence): some students had
+    their archive linked into a shared object, which fails without -fPIC."""
+    if sys.platform == "darwin":
+        # Apple ld64: -force_load, and undefined symbols allowed like a
+        # Linux shared object
+        link = ["-Wl,-force_load," + lib, "-Wl,-undefined,dynamic_lookup"]
+    else:
+        link = ["-Wl,--whole-archive", lib, "-Wl,--no-whole-archive"]
+    res = run(["cc", "-shared", "-o", so_path, *link], timeout=60)
+    if res.rc != 0:
+        rep.info(f"note: {name or os.path.basename(lib)} cannot be linked "
+                 "into a "
+                 "shared object. Not in the subject, but some students had "
+                 "it tested that way: -fPIC in your flags avoids it")
+
+
 COMPILERS = re.compile(r"^(\S*/)?(cc|gcc|clang|c\+\+|g\+\+)(-\d+)?$")
 
 

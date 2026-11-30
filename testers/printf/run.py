@@ -702,8 +702,9 @@ def group_bonus(rep, ws, b, seed, vg_on=False, use_asan=False):
         rep.skip("bonus tests", f"{NAME} not built")
         return
     if not b.has_bonus_rule:
+        # nothing is missing: the current subject has no bonus part
         rep.skip("bonus tests", "no bonus rule in the Makefile (subject "
-                 "v1.1 has no bonus part)")
+                 "v1.1 has no bonus part)", count=0)
         return
     rep.old_subject("a bonus rule in the Makefile: v1.1 has no bonus part")
     if not b.bonus:

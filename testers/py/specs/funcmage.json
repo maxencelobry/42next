@@ -1,7 +1,7 @@
 {
   "project": "funcmage",
   "title": "FuncMage",
-  "note": "Subject v2.1. Each file is imported and its functions are called on our own data: return values, closures, decorators and the exact strings the subject quotes (\"* name *\", \"Spell fizzled\", \"Memory not found\", \"Insufficient power for this spell\", \"Spell casting failed after N attempts\", \"Successfully cast X with N power\") must match. Each script must run without crashing; its output is only compared to the subject example as a warning (4.4: messages may be customized). Source: the subject's signatures, lambda + sorted / filter / map / max / min in ex0, functools.reduce + operator, functools.partial, lru_cache, singledispatch in ex3, functools.wraps in ex4, closures without global, functools / operator only where authorized, Callable from collections.abc, no eval / exec / open(), type hints, flake8 (the subject does not ask for mypy). Warnings: builtins outside the 'Authorized:' line of ex0 / ex1, other standard modules, module-level variables.",
+  "note": "Subject v2.2. Each file is imported and its functions are called on our own data: return values, closures, decorators and the exact strings the subject quotes (\"* name *\", \"Spell fizzled\", \"Memory not found\", \"Insufficient power for this spell\", \"Spell casting failed after N attempts\", \"Successfully cast X with N power\") must match. Each script must run without crashing; its output is only compared to the subject example as a warning (4.4: messages may be customized). Source: the subject's signatures, lambda + sorted / filter / map / max / min in ex0, functools.reduce + operator, functools.partial, lru_cache, singledispatch in ex3, functools.wraps in ex4, closures without global, functools / operator only where authorized, Callable from collections.abc, no eval / exec / open(), type hints, flake8 (the subject does not ask for mypy). Warnings: builtins outside the 'Authorized:' line of ex0 / ex1, other standard modules, module-level variables.",
   "defaults": {
     "typed": true,
     "forbidden": [
@@ -1580,29 +1580,29 @@
           "name": "power_validator(): runs the function when power >= min_power, else \"Insufficient power for this spell\", functools.wraps",
           "mode": "module",
           "code": [
+            "# v2.2: 'Applied on a standalone function' (v2.1 said whose first",
+            "# argument is power): the function takes power only",
             "calls = []",
-            "def strike(power, target='Orc'):",
-            "    \"\"\"Strikes a target.\"\"\"",
-            "    calls.append((power, target))",
-            "    return 'Strike %s with %s' % (target, power)",
+            "def strike(power):",
+            "    \"\"\"Strikes with power.\"\"\"",
+            "    calls.append(power)",
+            "    return 'Strike with %s' % power",
             "deco, _, err = call(m.power_validator, 10)",
             "assert err is None and callable(deco), 'power_validator(10) must return a decorator, got %r (%r)' % (deco, err)",
             "checked, _, err = call(deco, strike)",
             "assert err is None and callable(checked), 'power_validator(10)(strike) must return a function, got %r (%r)' % (checked, err)",
-            "for args, ok in (((15, 'Dragon'), True), ((10, 'Troll'), True), ((9, 'Dragon'), False), ((0,), False), ((-5, 'Elf'), False), ((1000,), True)):",
+            "for power, ok in ((15, True), (10, True), (9, False), (0, False), (-5, False), (1000, True)):",
             "    calls.clear()",
-            "    got, _, err = call(checked, *args)",
-            "    assert err is None, 'power_validator(10)(strike)%r raised %s: %s' % (args, type(err).__name__, err)",
-            "    want = strike(*args) if ok else 'Insufficient power for this spell'",
-            "    if ok:",
-            "        calls.pop()",
-            "    assert got == want, 'power_validator(10)(strike)%r\\n  expected %r\\n  got      %r' % (args, want, got)",
-            "    assert len(calls) == (1 if ok else 0), 'power_validator(10)(strike)%r: strike must be called %s, calls %r' % (args, 'once' if ok else 'not at all', calls)",
+            "    got, _, err = call(checked, power)",
+            "    assert err is None, 'power_validator(10)(strike)(%r) raised %s: %s' % (power, type(err).__name__, err)",
+            "    want = 'Strike with %s' % power if ok else 'Insufficient power for this spell'",
+            "    assert got == want, 'power_validator(10)(strike)(%r)\\n  expected %r\\n  got      %r' % (power, want, got)",
+            "    assert len(calls) == (1 if ok else 0), 'power_validator(10)(strike)(%r): strike must be called %s, calls %r' % (power, 'once' if ok else 'not at all', calls)",
             "for limit, power, ok in ((0, 0, True), (50, 49, False), (50, 50, True)):",
             "    got = m.power_validator(limit)(strike)(power)",
-            "    want = 'Strike Orc with %s' % power if ok else 'Insufficient power for this spell'",
+            "    want = 'Strike with %s' % power if ok else 'Insufficient power for this spell'",
             "    assert got == want, 'power_validator(%d)(strike)(%d)\\n  expected %r\\n  got      %r' % (limit, power, want, got)",
-            "assert checked.__name__ == 'strike' and checked.__doc__ == 'Strikes a target.' and getattr(checked, '__wrapped__', None) is strike, 'power_validator(10)(strike) lost the metadata of strike (__name__ %r): use functools.wraps' % checked.__name__"
+            "assert checked.__name__ == 'strike' and checked.__doc__ == 'Strikes with power.' and getattr(checked, '__wrapped__', None) is strike, 'power_validator(10)(strike) lost the metadata of strike (__name__ %r): use functools.wraps' % checked.__name__"
           ]
         },
         {

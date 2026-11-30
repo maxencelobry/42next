@@ -52,6 +52,8 @@ find ~/.local/bin -lname '*42next*' -delete   # 42next, 42n, 42 (only ours)
 rm -rf ~/.local/share/42next ~/.cache/42next-*
 ```
 
+`~/.cache/42next-*` holds what 42next reuses between runs (the test programs it compiles, a mypy cache, the list of parts): a few MB, safe to delete.
+
 </details>
 
 ## Usage

@@ -366,8 +366,10 @@ def match_lines(rule, norm):
                              f" (accepted): {line!r} vs "
                              f"{normalize(item['subject'])!r}")
     if not rule.get("tail") and len(got) > len(want):
-        return False, (f"extra output from line {len(want) + 1}: "
-                       f"{got[len(want)]!r}")
+        # show the first extra line with text, not the blank line before it
+        n = next((i for i in range(len(want), len(got)) if got[i].strip()),
+                 len(want))
+        return False, f"extra output from line {n + 1}: {got[n]!r}"
     return True, ""
 
 

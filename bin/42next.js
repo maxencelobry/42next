@@ -806,7 +806,7 @@ Shorter: 42n (and 42 when no other tool uses that name) is the same command.
   42next watch [part...]   run again each time you save a file
   42next commit [part...]  test the last git commit only (what is graded)
   42next failed            run again only the parts that failed last time
-  42next lint [part...]    Python: flake8 + mypy only. C: norminette only
+  42next lint [part...]    only flake8 + mypy (Python), only norminette (C)
   42next perf 500 20       push_swap: benchmark 500 numbers, 20 runs
   42next clean             clean the project (__pycache__, .mypy_cache, .o...)
   42next clean-pc          clean caches on this computer
@@ -888,9 +888,15 @@ async function main() {
   }
   let extra = [...(cmd === 'quick' && !flags.includes('--quick') ? ['--quick', ...flags] : flags), ...bench];
   if (cmd === 'lint') {
+    // Python specs: flake8 + mypy of each exercise. Others: their own lint
+    // group (A-Maze-ing, Pacman: flake8 + mypy), or norminette for C
+    const ids = (groups(p) || []).map((g) => g.id);
+    const group = ['lint', 'norm'].find((g) => ids.includes(g));
     if (p.kind === 'py') extra = ['--lint-only', ...flags];
-    else if ((groups(p) || []).some((g) => g.id === 'norm')) only = ['norm'];
-    else { console.log(yellow(`${p.name} has no lint check.`)); process.exit(2); }
+    else if (group) {
+      if (only.length) console.log(dim(` lint checks the whole ${p.name} project, not one part`));
+      only = [group];
+    } else { console.log(yellow(`${p.name} has no lint check.`)); process.exit(2); }
   }
   if (cmd === 'watch') return watch(p, { only, extra });
   process.exit(runJob(p, { only, extra, commit: cmd === 'commit' }, false).status ?? 2);

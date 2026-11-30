@@ -1227,6 +1227,24 @@ SECTION_TRANSLATIONS = {
 }
 
 
+def readme_headings(lines):
+    """Lower-case headings of a Markdown file: `# Title` lines and setext
+    titles (a line underlined with === or ---), outside code blocks."""
+    out, fence = [], False
+    for i, ln in enumerate(lines):
+        if ln.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if ln.startswith("#"):
+            out.append(re.sub(r"^#+\s*", "", ln).strip().lower())
+        elif (ln.strip() and i + 1 < len(lines)
+              and re.fullmatch(r"\s*(=+|-+)\s*", lines[i + 1])):
+            out.append(ln.strip().lower())
+    return out
+
+
 def check_readme(rep, project, extra_sections=()):
     """README.md rules shared by the current Common Core subjects.
 
@@ -1267,16 +1285,16 @@ def check_readme(rep, project, extra_sections=()):
     else:
         rep.check("first line wording + login(s)", bool(wording),
                   got=None if wording else inner[:120])
-    headings = [re.sub(r"^#+\s*", "", ln).strip().lower()
-                for ln in lines if ln.startswith("#")]
+    headings = readme_headings(lines)
     for sec in ("Description", "Instructions", "Resources", *extra_sections):
         names = [sec.lower()] + SECTION_TRANSLATIONS.get(sec, [])
         ok = any(n in h for h in headings for n in names)
         rep.check(f'"{sec}" section', ok)
-    ai = re.search(r"\bAI\b|artificial intelligence|intelligence "
-                   r"artificielle|inteligencia artificial|intelig[eê]ncia "
-                   r"artificial|ChatGPT|Claude|Copilot|Gemini|LLM|\bIA\b",
-                   text, re.I)
+    # AI / IA in capitals only: "ai" is a French word (j'ai, n'ai)
+    ai = re.search(r"\bA\.?I\b|\bI\.?A\b", text) or re.search(
+        r"artificial intelligence|intelligence artificielle|inteligencia "
+        r"artificial|intelig[eê]ncia artificial|ChatGPT|Claude|Copilot|"
+        r"Gemini|\bLLMs?\b", text, re.I)
     rep.check("Resources explain how AI was used", bool(ai),
               detail=None if ai else
               "the subject asks which tasks / parts used AI")

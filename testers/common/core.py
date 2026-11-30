@@ -17,6 +17,7 @@ The project directory is never written to: everything is built in a copy.
 """
 
 import argparse
+import contextlib
 import hashlib
 import os
 import re
@@ -172,7 +173,8 @@ class Recorder:
     """A Report stand-in for a group run in a thread: it records the calls,
     replay() then prints them on the real Report, in the usual order."""
 
-    PLAIN = ("section", "warn", "skip", "info", "old_subject", "big_warning")
+    PLAIN = ("section", "warn", "skip", "info", "old_subject", "big_warning",
+             "echo", "silent_ko")
 
     def __init__(self, verbose=False):
         self.verbose = verbose
@@ -283,6 +285,16 @@ class Report:
 
     def info(self, text):
         print(f"       {dim(text)}")
+
+    def echo(self, text):
+        """A line printed as it is (kept in order by a Recorder)."""
+        print(text)
+
+    def silent_ko(self, n):
+        """Count n failures without printing them (output stays readable:
+        the caller prints one line for all of them)."""
+        if n and self.current is not None:
+            self.current[2] += n
 
     def old_subject(self, what):
         """Note something written for an older version of the subject.
@@ -713,11 +725,56 @@ def compile_c(sources, output, includes=(), flags=(), libs=(), cc="cc",
     return res.rc == 0, text
 
 
-def cache_dir():
+def cache_dir(name="objs"):
     """Where 42next keeps what it can reuse between runs (never inside a
-    project): ~/.cache/42next-objs, like the other ~/.cache/42next-* files
-    (kept by clean-pc, removed by the uninstall line of the README)."""
-    return os.path.join(os.path.expanduser("~"), ".cache", "42next-objs")
+    project): ~/.cache/42next-<name>, like the other ~/.cache/42next-*
+    files (kept by clean-pc, removed by the uninstall line of the README)."""
+    return os.path.join(os.path.expanduser("~"), ".cache", "42next-" + name)
+
+
+def _mypy_slot():
+    """(cache dir, open lock file) of a mypy cache no other mypy uses now,
+    or None."""
+    try:
+        import fcntl
+    except ImportError:         # Windows
+        return None
+    base = cache_dir("mypy")
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError:
+        return None
+    for i in range(16):
+        path = os.path.join(base, str(i))
+        try:
+            fh = open(path + ".lock", "w")
+        except OSError:
+            return None
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            continue
+        return path, fh
+    return None
+
+
+@contextlib.contextmanager
+def mypy_cache(fallback):
+    """A mypy --cache-dir kept between runs: the standard library stubs are
+    read once, then each mypy run takes about 0.2s instead of 1.6s. One
+    cache per mypy running at the same time (a lock file, also between
+    several 42next). fallback: the folder to use when that is not possible.
+    """
+    slot = _mypy_slot()
+    if slot is None:
+        yield fallback
+        return
+    path, fh = slot
+    try:
+        yield path
+    finally:
+        fh.close()              # releases the lock
 
 
 def compile_objects(name, sources, objdir, includes=(), flags=(), cc="cc"):

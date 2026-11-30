@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "common"))
@@ -60,12 +61,6 @@ def get_seed(extra):
         if a.startswith("--seed=") and a[7:].isdigit():
             return int(a[7:])
     return C.DEFAULT_SEED
-
-
-def silent_ko(rep, n):
-    """Count n failures without printing them (output stays readable)."""
-    if n and rep.current is not None:
-        rep.current[2] += n
 
 
 def byte_desc(data, idx):
@@ -345,9 +340,9 @@ def report_group(rep, cases, ids, records, soft=False):
         shown += 1
         rep.check(name, False, expected=exp, got=got, detail=detail)
     if hidden:
-        silent_ko(rep, hidden)
-        print(core.red(f"  ... {hidden} more failing case(s) in this group "
-                       "(use --verbose to see all)"))
+        rep.silent_ko(hidden)
+        rep.echo(core.red(f"  ... {hidden} more failing case(s) in this "
+                          "group (use --verbose to see all)"))
     if soft_hidden:
         rep.warn(f"{soft_hidden} more bonus case(s) differ (no bonus part "
                  "in subject v1.1; use --verbose to see all)")
@@ -595,7 +590,6 @@ def run_test_groups(rep, ws, build, args, seed):
     mand = C.mandatory_cases(seed)
     b = build.get() if (conv_sel or want_bonus) else None
 
-    passed = set()
     quick = getattr(args, "quick", False)
     has_vg = core.have("valgrind") and not os.environ.get("NEXT42_NO_VALGRIND")
     vg_on = not quick and has_vg
@@ -618,33 +612,41 @@ def run_test_groups(rep, ws, build, args, seed):
                      "the test program does not build",
                      count=len(conv_sel))
             conv_sel = []
-        first_err = True
-        for g, lbl in conv_sel:
-            rep.section(lbl)
-            if first_err and not WRAP_OK:
-                rep.skip("per-call leak tracking", NO_WRAP_WHY)
-            first_err = False
+
+        def conv_group(n, g, lbl):
+            rec = core.Recorder(rep.verbose)
+            rec.section(lbl)
+            if n == 0 and not WRAP_OK:
+                rec.skip("per-call leak tracking", NO_WRAP_WHY)
             # one runner per group: it stops after MAX_TIMEOUTS timeouts
             gids = [i for i, c in enumerate(mand) if c.group == g]
             records, res = run_cases(ws, binary, mand, gids, "mand_" + g)
-            report_group(rep, mand, gids, records)
-            early_stop(res, records, gids)
+            report_group(rec, mand, gids, records)
+            early_stop(rec, res, records, gids)
             ok_ids = [i for i in gids if i in records
                       and records[i][0] == "ok"]
-            passed |= set(ok_ids)
             if vg_on:
-                vg_group(rep, binary, mand, ok_ids, lbl)
+                vg_group(rec, binary, mand, ok_ids, lbl)
+            return rec
+
+        # the groups run at the same time (valgrind is most of the time),
+        # their results are printed in order
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+            jobs = [pool.submit(conv_group, n, g, lbl)
+                    for n, (g, lbl) in enumerate(conv_sel)]
+            for job in jobs:
+                job.result().replay(rep)
 
     if want_bonus:
         rep.section("bonus: flags and width")
         group_bonus(rep, ws, b, seed, vg_on, asan is not None)
 
 
-def early_stop(res, records, ids):
+def early_stop(rep, res, records, ids):
     """Say it when the runner died before the end (not after timeouts)."""
     hung = sum(1 for i in ids if records.get(i, ("",))[0] == "timeout")
     if res.rc != 0 and len(records) < len(ids) and hung < MAX_TIMEOUTS:
-        print(core.red(f"test runner stopped early: {res.status()}"))
+        rep.echo(core.red(f"test runner stopped early: {res.status()}"))
 
 
 def vg_group(rep, binary, cases, ids, what, max_culprits=5, soft=False):
@@ -722,7 +724,7 @@ def group_bonus(rep, ws, b, seed, vg_on=False, use_asan=False):
     ids = list(range(len(cases)))
     records, res = run_cases(ws, binary, cases, ids, "bonus")
     report_group(rep, cases, ids, records, soft=True)
-    early_stop(res, records, ids)
+    early_stop(rep, res, records, ids)
     if vg_on:
         vg_group(rep, binary, cases,
                  [i for i in ids if records.get(i, ("x",))[0] == "ok"],

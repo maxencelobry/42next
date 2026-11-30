@@ -270,7 +270,19 @@ _SUBMAKE = re.compile(
     re.M)
 
 
-def libft_through_make(directory, text):
+def libft_dir(top):
+    """The project's folder named libft (the shallowest one), or None."""
+    found = []
+    for root, dirs, _ in os.walk(top):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        if os.path.basename(root) == "libft" and root != top:
+            found.append(root)
+            dirs[:] = []
+    found.sort(key=lambda d: (d.count(os.sep), d))
+    return found[0] if found else None
+
+
+def libft_through_make(directory, text, rel="libft"):
     """Does the default goal run make in libft/? Asked to make itself: a
     dry run (-n) that remakes everything (-B) and prints the directories
     (-w). $(MAKE) lines still run under -n, so the sub-make says "Entering
@@ -280,7 +292,7 @@ def libft_through_make(directory, text):
               env={"LC_ALL": "C", "MAKEFLAGS": ""})
     if res.rc == 0:
         out = (res.out + res.err).decode("utf-8", "replace")
-        libdir = os.path.realpath(os.path.join(directory, "libft"))
+        libdir = os.path.realpath(os.path.join(directory, rel))
         for m in re.finditer(r"Entering directory [`'\"]([^'\"\n]+)['\"]",
                              out):
             if os.path.realpath(m.group(1)) == libdir:
@@ -301,13 +313,16 @@ def build(ctx, with_checks):
         text = core.makefile_text(ctx.ws.dir) or ""
         if "bonus" in core.makefile_targets(text):
             run(["make", "bonus"], cwd=ctx.ws.dir, timeout=300)
-        if os.path.isdir(ctx.ws.path("libft")):
-            has_mk = os.path.isfile(ctx.ws.path("libft", "Makefile"))
-            uses = has_mk and libft_through_make(ctx.ws.dir, text)
+        # "a libft folder": at the root or deeper (lib/libft)
+        lib = libft_dir(ctx.ws.dir)
+        if lib:
+            rel = os.path.relpath(lib, ctx.ws.dir)
+            has_mk = os.path.isfile(os.path.join(lib, "Makefile"))
+            uses = has_mk and libft_through_make(ctx.ws.dir, text, rel)
             ctx.rep.check("libft built through its own Makefile", uses,
                           detail=None if uses else
-                          ("no libft/Makefile" if not has_mk else
-                           "`make` never runs make in libft/")
+                          (f"no {rel}/Makefile" if not has_mk else
+                           f"`make` never runs make in {rel}/")
                           + "\nsubject: the Makefile must compile libft "
                           "with its Makefile")
         return ok

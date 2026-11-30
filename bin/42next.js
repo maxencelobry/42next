@@ -858,14 +858,34 @@ async function main() {
 
   const cmd = ['all', 'quick', 'list', 'watch', 'commit', 'clean', 'failed', 'lint'].includes(words[0]) ? words[0] : '';
   let names = cmd ? words.slice(1) : words;
-  // a file or folder given: look for the project around it
-  const file = names.find((w) => fs.existsSync(w));
-  const start = file ? path.dirname(path.resolve(file)) : cwd;
+  // a path that does not exist is a typo, not a part name
+  const bad = names.find((w) => /[/\\]|\.(c|h|py)$/.test(w) && !fs.existsSync(w));
+  if (bad) { console.log(red(`${bad}: no such file or folder`)); process.exit(2); }
+  // a project folder given (42next all ../ft_libft): test that project;
+  // a file or a part folder (ex3/): look for the project around it
+  let start = cwd;
+  const projDir = names.map((w) => path.resolve(w)).find((d) => isDir(d) && (detect(d)[0] || {}).dir === d);
+  if (projDir) {
+    start = projDir;
+    names = names.filter((w) => path.resolve(w) !== projDir);
+  } else {
+    const file = names.find((w) => fs.existsSync(w));
+    if (file) start = path.dirname(path.resolve(file));
+  }
   const found = detect(start);
   if (!found.length) { console.log(red(`No 42 project found around ${short(start)}.`)); process.exit(2); }
   const p = found[0];
+  // run from a folder above several projects: say which one is tested
+  if (found.length > 1 && p.dir !== start && !start.startsWith(p.dir)) {
+    const where = (f) => { const r = path.relative(start, f.dir); return r.startsWith('..') ? short(f.dir) : r; };
+    const others = found.slice(1, 4).map((f) => `${f.name} (${where(f)})`).join(', ');
+    console.log(dim(` testing ${p.name} (${where(p)}) · also here: ${others}${found.length > 4 ? ', ...' : ''} · 42next <folder> picks one`));
+  }
   if (cmd === 'clean') return cleanProject(p.dir);
-  if (cmd === 'list') return (groups(p) || []).forEach((g) => console.log(`${g.id.padEnd(16)} ${dim(g.label)}`));
+  if (cmd === 'list') {
+    console.log(dim(`${p.name} · ${short(p.dir)}`));
+    return (groups(p) || []).forEach((g) => console.log(`${g.id.padEnd(16)} ${dim(g.label)}`));
+  }
   if (cmd === 'failed') {
     const last = lastJob(p.dir);
     if (!last || !('failed' in last)) { console.log(yellow(`No finished run of ${p.name} yet: run 42next first.`)); process.exit(2); }

@@ -444,24 +444,7 @@ def group_makefile(rep, ws, build):
     rep.check("libtool not used", "libtool" not in text)
     b = build.get()
     if b.mand:
-        so = ws.tmp("shared_test.so")
-        if WRAP_OK:
-            link = ["-Wl,--whole-archive", b.mand, "-Wl,--no-whole-archive"]
-        else:
-            # Apple ld64: -force_load instead of --whole-archive, and allow
-            # undefined symbols like a Linux shared object does
-            link = ["-Wl,-force_load," + b.mand,
-                    "-Wl,-undefined,dynamic_lookup"]
-        res = core.run(["cc", "-shared", "-o", so, *link], timeout=60)
-        err = core.output(res).replace(ws.tmp(""), "")
-        rep.check(f"{NAME} links into a shared object (-fPIC)", res.rc == 0,
-                  detail=None if res.rc == 0 else
-                  "the moulinette links your archive into a shared object and "
-                  "this fails\n(its 'mixed conversions' test then gets 0). "
-                  "Add -fPIC to your compile flags.\n"
-                  + "\n".join([ln for ln in err.splitlines()
-                              if "relocation" in ln][:2]
-                              or [core.short_errors(err, 4)]))
+        core.shared_object_note(rep, b.mand, ws.tmp("shared_test.so"), NAME)
     quote = ('subject: "copy its sources and its associated Makefile into a '
              'libft folder. Your activity\'s Makefile must compile the '
              'library by using its Makefile"')
@@ -583,6 +566,21 @@ def group_functions(rep, ws, build):
     rep.check(f"{NAME} contains object files", bool(objs),
               detail=None if objs else "ar x extracted no .o file")
     check_functions(rep, objs, ALLOWED, sources=ws.dir)
+    # global variables and file-scope statics: forbidden, as in libft and
+    # get_next_line (decided with the owner; the v1.1 PDF does not say it)
+    found = []
+    for o in objs:
+        res = core.run(["nm", "--defined-only", o], timeout=30)
+        for line in res.out.decode("utf-8", "replace").splitlines():
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            t, s = parts[-2], parts[-1]
+            # a static inside a function (nm: n.0, f.n) is allowed
+            if t in "DBCGSVv" or (t in "dbgs" and "." not in s):
+                found.append(f"{s} ({os.path.basename(o)})")
+    rep.check("no global variable (file-scope static included)", not found,
+              detail="found: " + ", ".join(found) if found else None)
     if b.bonus:
         # no bonus part in v1.1: the extra objects of `make bonus` are only
         # a WARN

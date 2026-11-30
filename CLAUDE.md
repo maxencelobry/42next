@@ -21,7 +21,7 @@
 - `WARN`: up to the evaluator, or not written in the subject. Examples: a Python builtin outside the subject's authorized list, libft over-allocation, a reworded message.
 - `SKIP`: a tool is missing, or the part was skipped on purpose (`--quick`).
 
-Decided cases: `super()` is accepted in Garden Guardian ex3/ex4. For push_swap with 2 or 3 numbers, using more operations than the BFS minimum is a KO ("smallest list possible" in the subject). For 4 or 5 numbers it is shown as info only.
+Decided cases: `super()` is accepted in Garden Guardian ex3/ex4. For push_swap with 2 or 3 numbers, using more operations than the BFS minimum is a KO ("smallest list possible" in the subject). For 4 or 5 numbers it is shown as info only. Global variables and file-scope `static` variables are a KO in libft, get_next_line and ft_printf (the owner, 2026-11-30, even though the ft_printf v1.1 PDF does not say it); in push_swap a file-scope static stays a WARN. A static archive that cannot be linked into a shared object (no -fPIC) is only a note (`core.shared_object_note`), never a KO or a WARN: no subject asks for it.
 
 ## Tester contract
 

@@ -498,10 +498,25 @@ def check_functions_group(rep, ws_dir, state):
                  "is forbidden, a call added by the optimizer is not)")
     rep.check("no global variable", not globals_,
               detail=("found: " + ", ".join(globals_)) if globals_ else None)
+    # a function declared in libft.h is part of the library, not a helper
+    # that splits another function: up to the evaluator
+    try:
+        with open(os.path.join(ws_dir, "libft.h"), encoding="utf-8",
+                  errors="replace") as fh:
+            header = fh.read()
+    except OSError:
+        header = ""
+    public = [h for h in helpers
+              if re.search(r"\b" + re.escape(h.split()[0]) + r"\s*\(", header)]
+    helpers = [h for h in helpers if h not in public]
     rep.check("helper functions are static", not helpers,
               detail=("not static: " + ", ".join(helpers)
                       + "\n(subject: define helper functions as static)")
               if helpers else None)
+    if public:
+        rep.warn("extra public functions (declared in libft.h)",
+                 ", ".join(public) + "\nthe subject lists the functions of "
+                 "libft: an extra one is up to your evaluator")
 
 
 # --------------------------------------------------------------------------

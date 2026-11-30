@@ -1017,7 +1017,9 @@ def group_bonus(ctx):
     ws = ctx.ws
     present = [f for f in BONUS if os.path.isfile(ws.path(f))]
     if not present:
-        rep.skip("bonus", "no *_bonus file (subject v1.3 has no bonus part)")
+        # nothing is missing: the current subject has no bonus part
+        rep.skip("bonus", "no *_bonus file (subject v1.3 has no bonus part)",
+                 count=0)
         return
     missing = [f for f in BONUS if f not in present]
     if missing:

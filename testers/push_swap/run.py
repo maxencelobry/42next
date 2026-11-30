@@ -1201,7 +1201,9 @@ def g_checker(ctx):
                  "--checker PATH)")
     chk = bonus_checker_path(ctx)
     if not chk:
-        rep.skip("bonus checker", "no ./checker built (no bonus part in v1.2)")
+        # nothing is missing: the current subject has no bonus part
+        rep.skip("bonus checker", "no ./checker built (no bonus part in v1.2)",
+                 count=0)
         return
     rep.old_subject("a bonus ./checker: v1.2 has no bonus part")
     test_bonus_checker(ctx, chk)

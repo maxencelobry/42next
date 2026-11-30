@@ -17,6 +17,7 @@ The project directory is never written to: everything is built in a copy.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 # --------------------------------------------------------------------------
 # colours
@@ -711,6 +713,92 @@ def compile_c(sources, output, includes=(), flags=(), libs=(), cc="cc",
     return res.rc == 0, text
 
 
+def cache_dir():
+    """Where 42next keeps what it can reuse between runs (never inside a
+    project): ~/.cache/42next-objs, like the other ~/.cache/42next-* files
+    (kept by clean-pc, removed by the uninstall line of the README)."""
+    return os.path.join(os.path.expanduser("~"), ".cache", "42next-objs")
+
+
+def compile_objects(name, sources, objdir, includes=(), flags=(), cc="cc"):
+    """Compile the tester's own C files (-c, in parallel) and keep the
+    objects in cache_dir(): they do not depend on the student's code, so
+    the next run reuses them while the sources, the headers, the flags and
+    the compiler are the same.
+
+    Returns (objects, None), or (None, (source, compiler output)).
+    """
+    h = hashlib.sha256()
+    ver = run([cc, "--version"], timeout=30)
+    h.update(ver.out + repr((CFLAGS, list(flags))).encode())
+    headers = []
+    for d in includes:
+        try:
+            headers += [os.path.join(d, f) for f in sorted(os.listdir(d))
+                        if f.endswith(".h")]
+        except OSError:
+            pass
+    for path in list(sources) + headers:
+        h.update(path.encode() + b"\0")
+        try:
+            with open(path, "rb") as fh:
+                h.update(fh.read())
+        except OSError:
+            pass
+    names = [os.path.splitext(os.path.basename(s))[0] + ".o"
+             for s in sources]
+    cached = os.path.join(cache_dir(), f"{name}-{h.hexdigest()[:16]}")
+    objs = [os.path.join(cached, n) for n in names]
+    if all(os.path.isfile(o) for o in objs):
+        return objs, None
+    try:
+        os.makedirs(cache_dir(), exist_ok=True)
+        build = tempfile.mkdtemp(prefix=f".{name}-", dir=cache_dir())
+    except OSError:
+        build = None            # no cache here: compile for this run only
+    target = build or objdir
+    os.makedirs(target, exist_ok=True)
+
+    def one(i):
+        out = os.path.join(target, names[i])
+        return i, compile_c(["-c", sources[i]], out, includes=includes,
+                            flags=flags, cc=cc)
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+        for i, (ok, text) in pool.map(one, range(len(sources))):
+            if not ok:
+                if build:
+                    shutil.rmtree(build, ignore_errors=True)
+                return None, (sources[i], text)
+    if not build:
+        return [os.path.join(objdir, n) for n in names], None
+    try:
+        os.replace(build, cached)
+    except OSError:
+        if all(os.path.isfile(o) for o in objs):
+            # another run cached the same objects first
+            shutil.rmtree(build, ignore_errors=True)
+            return objs, None
+        os.makedirs(objdir, exist_ok=True)
+        for n in names:
+            shutil.copy(os.path.join(build, n), os.path.join(objdir, n))
+        shutil.rmtree(build, ignore_errors=True)
+        return [os.path.join(objdir, n) for n in names], None
+    # an older version of the same tester, or a run stopped half-way
+    now = time.time()
+    for old in os.listdir(cache_dir()):
+        path = os.path.join(cache_dir(), old)
+        try:
+            stale = old.startswith(name + "-") and path != cached or \
+                old.startswith(f".{name}-") and \
+                now - os.path.getmtime(path) > 3600
+        except OSError:
+            continue
+        if stale:
+            shutil.rmtree(path, ignore_errors=True)
+    return objs, None
+
+
 def short_errors(text, max_lines=12):
     lines = [ln for ln in text.splitlines() if ln.strip()]
     # "error" alone would match every compile line (-Werror)
@@ -774,13 +862,18 @@ def _num(pattern, text):
     return int(m.group(1).replace(",", "")) if m else 0
 
 
-def valgrind(cmd, cwd=None, stdin=b"", timeout=60, track_fds=False):
-    """Run cmd under valgrind. Returns (Run, Leaks) or (None, None)."""
+def valgrind(cmd, cwd=None, stdin=b"", timeout=60, track_fds=False,
+             origins=True):
+    """Run cmd under valgrind. Returns (Run, Leaks) or (None, None).
+
+    origins=False: no --track-origins (about twice as fast), for a first
+    pass whose errors are run again with it."""
     if not have("valgrind"):
         return None, None
     fd, logfile = tempfile.mkstemp(prefix="42next-vg-")
     os.close(fd)
-    vg = ["valgrind", "--leak-check=full", "--track-origins=yes",
+    vg = ["valgrind", "--leak-check=full",
+          f"--track-origins={'yes' if origins else 'no'}",
           "--show-leak-kinds=definite,indirect",
           "--errors-for-leak-kinds=definite,indirect", f"--log-file={logfile}"]
     if track_fds:

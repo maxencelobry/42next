@@ -197,6 +197,7 @@ def make_if_needed(rep, ws_dir, state, quiet=False):
     if state.get("built"):
         return lib if os.path.isfile(lib) else None
     state["built"] = True
+    quiet = quiet or state.get("quiet_make", False)
     text = core.makefile_text(ws_dir)
     if text is None:
         if not quiet:
@@ -204,7 +205,12 @@ def make_if_needed(rep, ws_dir, state, quiet=False):
         return None
     # v1.3 has no bonus part: the linked lists are Part 3 of the mandatory
     # part, so `make` alone must put all 43 functions in libft.a
-    res = core.run(["make"], cwd=ws_dir, timeout=300)
+    # only a build to test the functions (the makefile group checks the
+    # real `make`): in parallel, and plain `make` when that fails
+    res = core.run(["make", f"-j{os.cpu_count() or 2}"], cwd=ws_dir,
+                   timeout=300)
+    if res.rc != 0 or not os.path.isfile(lib):
+        res = core.run(["make"], cwd=ws_dir, timeout=300)
     if not os.path.isfile(lib) and quiet:
         return None
     if not os.path.isfile(lib):
@@ -441,9 +447,15 @@ def check_functions_group(rep, ws_dir, state):
         return
     members = archive_members(lib, os.path.join(os.path.dirname(ws_dir),
                                                 "ar_x"))
+    # one nm per object and flag, in parallel (about 90 runs)
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+        defs = dict(zip(members, pool.map(
+            lambda m: nm_lines(m, "--defined-only"), members)))
+        undefs = dict(zip(members, pool.map(
+            lambda m: nm_lines(m, "-u"), members)))
     defined = set()
     for m in members:
-        defined |= {s for t, s in nm_lines(m, "--defined-only")}
+        defined |= {s for t, s in defs[m]}
     by_stem, incdirs = project_sources(ws_dir)
     bad = []
     unsure = []
@@ -457,11 +469,10 @@ def check_functions_group(rep, ws_dir, state):
         else:
             # a file with several functions (ft_lst_utils.c): what its
             # libft functions are allowed, not malloc / free / write for all
-            mine = [s for t, s in nm_lines(m, "--defined-only")
-                    if t == "T" and s in ALLOWED]
+            mine = [s for t, s in defs[m] if t == "T" and s in ALLOWED]
             allowed = (set().union(*(ALLOWED[s] for s in mine)) if mine
                        else {"malloc", "free", "write"})
-        und = {s for t, s in nm_lines(m, "-u")}
+        und = {s for t, s in undefs[m]}
         ext = sorted(s for s in und if s not in defined
                      and s not in core.IGNORED_SYMBOLS)
         wrong = [s for s in ext if s not in allowed
@@ -491,7 +502,7 @@ def check_functions_group(rep, ws_dir, state):
         if wrong:
             bad.append(f"{base}: {', '.join(sorted(wrong))} (allowed: "
                        f"{', '.join(sorted(allowed)) or 'none'}{note})")
-        for t, s in nm_lines(m, "--defined-only"):
+        for t, s in defs[m]:
             # a static inside a function (nm: calls.0, f.calls) is not a
             # global variable; a static at file scope is one
             if t in "DBCGSVv" or (t in "dbgs" and "." not in s):
@@ -572,21 +583,16 @@ def parse_output(text):
 
 def build_tester(rep, ws, lib):
     """Compile the harness and link it with libft.a. None on failure."""
-    objdir = ws.tmp("objs")
-    os.makedirs(objdir, exist_ok=True)
-    objs = []
-    for src in sorted(os.listdir(C_DIR)):
-        if not src.endswith(".c"):
-            continue
-        obj = os.path.join(objdir, src[:-2] + ".o")
-        ok, out = core.compile_c(["-c", os.path.join(C_DIR, src)], obj,
-                                 includes=[C_DIR],
-                                 flags=["-g", "-fno-builtin"])
-        if not ok:
-            print(core.red(f"tester does not compile ({src}):"))
-            print(core.short_errors(out))
-            sys.exit(2)
-        objs.append(obj)
+    sources = [os.path.join(C_DIR, s) for s in sorted(os.listdir(C_DIR))
+               if s.endswith(".c")]
+    objs, err = core.compile_objects("libft-harness", sources,
+                                     ws.tmp("objs"), includes=[C_DIR],
+                                     flags=["-g", "-fno-builtin"])
+    if objs is None:
+        src, out = err
+        print(core.red(f"tester does not compile ({os.path.basename(src)}):"))
+        print(core.short_errors(out))
+        sys.exit(2)
     syms = {s for t, s in nm_lines(lib, "--defined-only")
             if t in "TtWw" and s in FUNCS}
     force = [f"-Wl,-u,{s}" for s in sorted(syms)]
@@ -623,6 +629,34 @@ def vg_describe(leaks):
 def run_valgrind(exe, func):
     run, leaks = core.valgrind([exe, "--nofork", func], timeout=300)
     return func, run, leaks
+
+
+def valgrind_all(exe, todo, workers):
+    """{func: (Run, Leaks)}. A first pass runs the functions in batches
+    (one valgrind start per batch, no origin tracking); only the functions
+    of a batch that is not clean run again alone, with full options, so
+    each report names its function."""
+    batches = [todo[i::workers] for i in range(workers) if todo[i::workers]]
+
+    def batch(funcs):
+        run, leaks = core.valgrind([exe, "--nofork", *funcs], timeout=300,
+                                   origins=False)
+        return funcs, run, leaks
+
+    vg = {}
+    again = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for funcs, run, leaks in pool.map(batch, batches):
+            if run is not None and leaks is not None and leaks.clean and \
+                    not run.timed_out and not run.crashed:
+                for f in funcs:
+                    vg[f] = (run, leaks)
+            else:
+                again += funcs
+        for func, run, leaks in pool.map(lambda f: run_valgrind(exe, f),
+                                         again):
+            vg[func] = (run, leaks)
+    return vg
 
 
 # --------------------------------------------------------------------------
@@ -852,13 +886,23 @@ def test_functions(rep, ws, funcs, state, args):
     if not exe:
         return
     # 5 s per case, and the harness stops a function after 2 timeouts:
-    # one looping function costs about 10 s, it cannot sink the others
-    res = core.run([exe, "--timeout", "5", *funcs], cwd=ws.root,
-                   timeout=120 + 20 * len(funcs))
-    cases, missing, last = parse_output(res.out.decode("utf-8", "replace"))
-    died = None
-    if res.timed_out or res.rc != 0:
-        died = res.status()
+    # one looping function costs about 10 s. One harness per function, all
+    # at the same time: a looping ft_strlen (called by a dozen others) costs
+    # 10 s, not 10 s per function that calls it
+
+    def harness(func):
+        return func, core.run([exe, "--timeout", "5", func], cwd=ws.root,
+                              timeout=140)
+
+    cases, missing, died = {}, set(), {}
+    with ThreadPoolExecutor(max_workers=min(
+            len(funcs), 4 * (os.cpu_count() or 2))) as pool:
+        for func, res in pool.map(harness, funcs):
+            c, m, _ = parse_output(res.out.decode("utf-8", "replace"))
+            cases.update(c)
+            missing |= m
+            if res.timed_out or res.rc != 0:
+                died[func] = res.status()
 
     todo = [f for f in funcs if f in cases and cases[f]
             and not any(c.status in ("CRASH", "TIMEOUT", "SKIP")
@@ -870,10 +914,7 @@ def test_functions(rep, ws, funcs, state, args):
     if args.quick or not todo:
         pass
     elif use_vg:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = pool.map(lambda f: run_valgrind(exe, f), todo)
-            for func, run, leaks in results:
-                vg[func] = (run, leaks)
+        vg = valgrind_all(exe, todo, workers)
     else:
         asan_exe, why = build_asan_tester(ws, lib)
         if asan_exe:
@@ -910,8 +951,8 @@ def test_functions(rep, ws, funcs, state, args):
             continue
         if func not in cases:
             rep.check(f"{func} tests ran", False,
-                      detail=f"the test program stopped before ({died})"
-                      if died else None)
+                      detail=f"the test program stopped before "
+                      f"({died[func]})" if func in died else None)
             continue
         skipped = [c for c in cases[func] if c.status == "SKIP"]
         for c in cases[func]:
@@ -920,8 +961,8 @@ def test_functions(rep, ws, funcs, state, args):
         if skipped:
             rep.skip(f"{len(skipped)} more case(s) of {func}",
                      "not run: 2 cases already timed out")
-        if died and func == last:
-            rep.check("test program finished", False, detail=died)
+        if func in died:
+            rep.check("test program finished", False, detail=died[func])
         if func in asan:
             run, leaks_on = asan[func]
             clean, what, detail = asan_result(run)
@@ -985,26 +1026,48 @@ def main():
         funcs = list(FUNCS)
     funcs = [f for f in FUNCS if f in set(funcs)]
 
-    state = {}
+    # the makefile group reports a broken `make`: the others stay quiet
+    state = {"quiet_make": core.selected(args, "makefile")}
+
+    def norm(directory):
+        rec = core.Recorder(args.verbose)
+        rec.section("norm")
+        core.check_norm(rec, directory)
+        return rec
+
+    def makefile():
+        # its own copy: `make`, the relink and `make re` are checked as
+        # they are, while the tests below use a parallel build
+        rec = core.Recorder(args.verbose)
+        with core.Workspace(args.project, keep=args.keep,
+                            prefix="42next-libft-mk-") as mk:
+            check_makefile_group(rec, mk.dir, {})
+        return rec
+
     with core.Workspace(args.project, keep=args.keep,
-                        prefix="42next-libft-") as ws:
+                        prefix="42next-libft-") as ws, \
+            ThreadPoolExecutor(max_workers=2) as pool:
         if core.selected(args, "files"):
             check_files(rep, args.project, ws.dir)
+        early = []
         if core.selected(args, "norm"):
-            rep.section("norm")
-            core.check_norm(rep, ws.dir)
+            early.append(pool.submit(norm, ws.dir))
         if core.selected(args, "makefile"):
-            check_makefile_group(rep, ws.dir, state)
+            early.append(pool.submit(makefile))
+        later = core.Recorder(args.verbose)
         if core.selected(args, "functions"):
-            check_functions_group(rep, ws.dir, state)
+            check_functions_group(later, ws.dir, state)
         if core.selected(args, "readme"):
-            rep.section("readme")
-            core.check_readme(rep, args.project)
+            later.section("readme")
+            core.check_readme(later, args.project)
         if core.selected(args, "repo"):
-            rep.section("repo")
-            core.check_repo(rep, args.project, binaries=("libft.a",))
+            later.section("repo")
+            core.check_repo(later, args.project, binaries=("libft.a",))
         if funcs:
-            test_functions(rep, ws, funcs, state, args)
+            test_functions(later, ws, funcs, state, args)
+        for job in early:
+            job.result().replay(rep)
+        later.replay(rep)
         return rep.finish()
 
 

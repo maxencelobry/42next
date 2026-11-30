@@ -426,6 +426,8 @@ def check_makefile_group(rep, ws_dir, state):
             magic = fh.read(8)
         rep.check("libft.a is an ar archive", magic == b"!<arch>\n",
                   got=None if magic == b"!<arch>\n" else core.crepr(magic))
+        core.shared_object_note(rep, lib, os.path.join(
+            os.path.dirname(ws_dir), "shared_test.so"))
 
 
 def check_functions_group(rep, ws_dir, state):

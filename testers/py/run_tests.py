@@ -85,6 +85,7 @@ import argparse
 import ast
 import glob
 import builtins
+import contextlib
 import importlib.util
 import io
 import json
@@ -2016,17 +2017,17 @@ def lint_checks(ex, project, quick=False):
                 _note_missing("mypy")
                 results.append(("mypy", "skip", "mypy not installed"))
             else:
-                cache = os.path.join(root, "mypy_cache")
                 needs = _all_requires(ex)
                 # the packages the tests see (mypy may live in a pipx venv)
                 pyexe = ["--python-executable", sys.executable] \
                     if needs else []
-                proc = subprocess.run(
-                    cmd + ["--cache-dir", cache, "--no-color-output",
-                           "--no-error-summary", "--show-error-codes",
-                           *pyexe, *files],
-                    cwd=work, capture_output=True, text=True,
-                    env=child_env(), timeout=300)
+                with _mypy_cache(os.path.join(root, "mypy_cache")) as c:
+                    proc = subprocess.run(
+                        cmd + ["--cache-dir", c, "--no-color-output",
+                               "--no-error-summary", "--show-error-codes",
+                               *pyexe, *files],
+                        cwd=work, capture_output=True, text=True,
+                        env=child_env(), timeout=300)
                 out = (proc.stdout + proc.stderr).strip()
                 status = "ok" if proc.returncode == 0 else "ko"
                 name = "mypy"
@@ -2227,6 +2228,14 @@ def _note_missing(tool):
     mod = sys.modules.get("core")
     if mod is not None:
         mod.note_missing(tool)
+
+
+def _mypy_cache(fallback):
+    """core.mypy_cache (a cache kept between runs) once core is loaded."""
+    mod = sys.modules.get("core")
+    if mod is None:
+        return contextlib.nullcontext(fallback)
+    return mod.mypy_cache(fallback)
 
 
 def setup_core(color):

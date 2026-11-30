@@ -1459,9 +1459,9 @@ def group_lint(ctx):
     else:
         rep.skip("flake8 .", "flake8 not installed")
     if core.have("mypy"):
-        cache = ws.tmp("mypy-cache")
-        cmd = ["mypy", "."] + list(LINT_FLAGS) + ["--cache-dir", cache]
-        res = core.run(cmd, cwd=ws.dir, timeout=600)
+        with core.mypy_cache(ws.tmp("mypy-cache")) as cache:
+            cmd = ["mypy", "."] + list(LINT_FLAGS) + ["--cache-dir", cache]
+            res = core.run(cmd, cwd=ws.dir, timeout=600)
         text = core.output(res).strip()
         errs = [ln for ln in text.splitlines() if ": error:" in ln]
         ko(rep, "mypy . " + " ".join(LINT_FLAGS), res.rc == 0, "mypy",

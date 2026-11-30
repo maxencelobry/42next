@@ -1938,11 +1938,11 @@ def lint_results(proj: Project,
         r = core.run(flake + ["."], cwd=ws.dir, timeout=300, env=env_vars)
         res["flake8"] = (r.rc == 0 and not r.timed_out,
                          "timeout" if r.timed_out else core.output(r))
-        cmd = mypy + ["."] + MYPY_FLAGS + ["--cache-dir",
-                                           ws.tmp("mypy-cache")]
-        if env.done and env.python and not env.missing:
-            cmd += ["--python-executable", env.python]
-        r = core.run(cmd, cwd=ws.dir, timeout=600, env=env_vars)
+        with core.mypy_cache(ws.tmp("mypy-cache")) as cache:
+            cmd = mypy + ["."] + MYPY_FLAGS + ["--cache-dir", cache]
+            if env.done and env.python and not env.missing:
+                cmd += ["--python-executable", env.python]
+            r = core.run(cmd, cwd=ws.dir, timeout=600, env=env_vars)
         res["mypy"] = (r.rc == 0 and not r.timed_out,
                        "timeout" if r.timed_out else core.output(r))
     _LINT["res"] = res

@@ -260,11 +260,18 @@ function exportCommit(dir) {
   const head = git('log', '-1', '--format=%h %s');
   if (head.status !== 0) return { error: 'no commit yet' };
   const prefix = pre.stdout.trim().replace(/\/$/, '');
-  const ar = spawnSync('git', ['-C', dir, 'archive', '--format=tar', prefix ? `HEAD:${prefix}` : 'HEAD'], { maxBuffer: 1 << 30 });
+  // from the top of the repository: run inside a sub-folder, git archive
+  // also keeps only that sub-folder's paths of HEAD:prefix, an empty tree
+  const top = git('rev-parse', '--show-toplevel').stdout.trim() || dir;
+  const ar = spawnSync('git', ['-C', top, 'archive', '--format=tar', prefix ? `HEAD:${prefix}` : 'HEAD'], { maxBuffer: 1 << 30 });
   if (ar.status !== 0) return { error: String(ar.stderr || '').trim() || 'git archive failed' };
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), '42next-commit-'));
   const x = spawnSync('tar', ['-x', '-C', tmp], { input: ar.stdout });
   if (x.status !== 0) { fs.rmSync(tmp, { recursive: true, force: true }); return { error: 'tar failed' }; }
+  if (!ls(tmp).length) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return { error: `the last commit has no file in ${prefix || 'this folder'} (not committed yet?)` };
+  }
   const dirty = git('status', '--porcelain', '--', '.').stdout.split('\n').filter(Boolean).length;
   const up = git('rev-list', '--count', '@{u}..HEAD');
   return { tmp, head: head.stdout.trim(), dirty, ahead: up.status === 0 ? +up.stdout.trim() : null };

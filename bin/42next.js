@@ -722,7 +722,17 @@ function update(force = false) {
   if (force) console.log(dim('checking for updates...'));
   // only the fetch needs the network, so only the fetch gets a short timeout
   if (gitIn(ROOT, ['fetch', '--quiet', 'origin'], { timeout: 4000 }).status !== 0) { if (force) console.log(yellow('no network: update skipped')); return; }
-  const behind = git('rev-list', '--count', 'HEAD..@{u}').stdout.trim();
+  // a detached HEAD or a branch with no upstream never updates: put the
+  // install back on main, following origin/main (the tree is clean)
+  if (git('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim() === 'HEAD') {
+    const back = git('rev-parse', '--verify', '--quiet', 'refs/heads/main').status === 0
+      ? git('checkout', '--quiet', 'main') : git('checkout', '--quiet', '-b', 'main', '--track', 'origin/main');
+    if (back.status !== 0) { if (force) console.log(yellow('detached HEAD and no main branch: update skipped')); return; }
+  }
+  if (git('rev-parse', '--abbrev-ref', '@{u}').status !== 0) git('branch', '--quiet', '--set-upstream-to=origin/main');
+  const rl = git('rev-list', '--count', 'HEAD..@{u}');
+  if (rl.status !== 0) { if (force) console.log(yellow('no upstream branch: update skipped')); return; }
+  const behind = rl.stdout.trim();
   if (!behind || behind === '0') { if (force) console.log(green('42next is up to date')); return; }
   // local, no timeout: a merge killed halfway leaves a lock behind
   const r = git('merge', '--ff-only', '--quiet', '@{u}');

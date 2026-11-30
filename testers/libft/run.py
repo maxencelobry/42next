@@ -450,7 +450,15 @@ def check_functions_group(rep, ws_dir, state):
     for m in members:
         base = os.path.basename(m)
         func = re.sub(r"(_bonus)?\.o$", "", base)
-        allowed = ALLOWED.get(func, {"malloc", "free", "write"})
+        if func in ALLOWED:
+            allowed = ALLOWED[func]
+        else:
+            # a file with several functions (ft_lst_utils.c): what its
+            # libft functions are allowed, not malloc / free / write for all
+            mine = [s for t, s in nm_lines(m, "--defined-only")
+                    if t == "T" and s in ALLOWED]
+            allowed = (set().union(*(ALLOWED[s] for s in mine)) if mine
+                       else {"malloc", "free", "write"})
         und = {s for t, s in nm_lines(m, "-u")}
         ext = sorted(s for s in und if s not in defined
                      and s not in core.IGNORED_SYMBOLS)

@@ -22,6 +22,7 @@ No window is opened: DISPLAY / WAYLAND_DISPLAY are removed for the program.
 """
 
 import ast
+import copy
 import json
 import os
 import re
@@ -31,9 +32,11 @@ import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from collections import deque
+from concurrent import futures
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "common"))
@@ -273,13 +276,15 @@ def traceback_tail(text, n=6):
 # a program running in a pseudo-terminal
 # --------------------------------------------------------------------------
 
-def _ctty():
-    """Child side: own session, the pty as its controlling terminal."""
-    os.setsid()
-    try:
-        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-    except OSError:
-        pass
+# Child side: the pty becomes the controlling terminal, then the real
+# program replaces this one (same pid). Done with a tiny exec instead of
+# preexec_fn, which is not safe when the tester runs groups in threads.
+CTTY_SHIM = ("import fcntl, os, sys, termios\n"
+             "try:\n"
+             "    fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+             "except OSError:\n"
+             "    pass\n"
+             "os.execvp(sys.argv[1], sys.argv[1:])\n")
 
 
 class Live:
@@ -299,6 +304,8 @@ class Live:
         self.error = None
         self.eof = False
         self.cmd = cmd
+        if STOPPING.is_set():
+            raise KeyboardInterrupt
         try:
             if HAVE_PTY:
                 master, slave = os.openpty()
@@ -309,8 +316,13 @@ class Live:
                     pass
                 try:
                     self.proc = subprocess.Popen(
-                        cmd, cwd=cwd, env=env, stdin=slave, stdout=slave,
-                        stderr=slave, preexec_fn=_ctty, close_fds=True)
+                        [sys.executable, "-I", "-S", "-c", CTTY_SHIM]
+                        + list(cmd), cwd=cwd, env=env, stdin=slave,
+                        stdout=slave, stderr=slave, start_new_session=True,
+                        close_fds=True)
+                except OSError:
+                    os.close(master)
+                    raise
                 finally:
                     os.close(slave)
                 self.fd = master
@@ -321,9 +333,10 @@ class Live:
                 self.fd = self.proc.stdout.fileno()
         except OSError as exc:
             self.error = str(exc)
-            if self.fd is not None and HAVE_PTY:
-                os.close(self.fd)
             self.fd = None
+        if self.proc is not None:
+            with LIVE_LOCK:
+                LIVE.add(self)
 
     def _add(self, data):
         self.buf += data
@@ -379,6 +392,29 @@ class Live:
                 return cond()
             self.pump(step)
         return cond()
+
+    def settle(self, limit, quiet=0.4, min_new=0):
+        """Pump until the screen is still for `quiet` seconds, at most
+        `limit` seconds. min_new: bytes to see first (more than the echo of
+        a key just sent). Replaces fixed waits: a program that answers at
+        once costs `quiet`, a slow one still gets `limit`."""
+        start = time.monotonic()
+        end = start + limit
+        first = self.total
+        seen, last = self.total, start
+        while True:
+            now = time.monotonic()
+            if now >= end:
+                return
+            self.pump(min(0.05, end - now))
+            now = time.monotonic()
+            if self.total != seen:
+                seen, last = self.total, now
+                continue
+            if not self.alive():
+                return
+            if self.total - first >= min_new and now - last >= quiet:
+                return
 
     def send(self, data):
         if self.fd is None:
@@ -445,10 +481,30 @@ class Live:
             self.proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             pass
+        with LIVE_LOCK:
+            LIVE.discard(self)
 
     @property
     def text(self):
         return screen_text(bytes(self.buf))
+
+
+LIVE: set = set()           # running Live programs, killed on Ctrl-C
+LIVE_LOCK = threading.Lock()
+STOPPING = threading.Event()
+
+
+def kill_all():
+    """Ctrl-C: the programs run in their own session, so the terminal's
+    SIGINT does not reach them. No new program starts after this."""
+    STOPPING.set()
+    with LIVE_LOCK:
+        running = list(LIVE)
+    for live in running:
+        try:
+            os.killpg(live.proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -1076,7 +1132,8 @@ class Ctx:
                 if re.search(r"""["']seed["']""", text, re.I):
                     self.seed_key = "SEED"
                     break
-        self.cache = {}
+        self.cache = {}         # (name, config) -> Future of an Outcome
+        self.lock = threading.Lock()
         self.timeouts = 0
 
     def where(self, case):
@@ -1095,9 +1152,23 @@ class Ctx:
 
     def generate(self, case, keep_live=False):
         """Run a valid configuration and collect the output file."""
+        if keep_live:
+            return self._generate(case, True)
+        # groups run in threads and share some cases: one run per case
         key = (case.name, case.text(self.extras))
-        if key in self.cache and not keep_live:
-            return self.cache[key]
+        with self.lock:
+            fut = self.cache.get(key)
+            mine = fut is None
+            if mine:
+                fut = self.cache[key] = futures.Future()
+        if mine:
+            try:
+                fut.set_result(self._generate(case, False))
+            except BaseException as exc:
+                fut.set_exception(exc)
+        return fut.result()
+
+    def _generate(self, case, keep_live):
         cfg = self.write_cfg(case.cfg_name, case.text(self.extras))
         out_path = os.path.join(self.ws.dir, case.out)
         if os.path.exists(out_path):
@@ -1133,7 +1204,6 @@ class Ctx:
         live.stop()
         out.text = live.text
         out.rc = live.rc
-        self.cache[key] = out
         return out
 
 
@@ -1954,15 +2024,25 @@ def group_visual(ctx):
     if not HAVE_PTY:
         rep.skip("visual", "no pseudo-terminal on this system")
         return
-    case = Case("visual", 20, 15, (0, 0), (19, 14), True)
-    out = ctx.generate(case, keep_live=True)
-    live = out.live
-    try:
-        visual_session(ctx, case, out, live)
-    finally:
-        live.stop()
-    for kind in ("eof", "sigint"):
-        visual_abort(ctx, kind)
+
+    def abort(kind):
+        sub = copy.copy(ctx)
+        sub.rep = core.Recorder(rep.verbose)
+        visual_abort(sub, kind)
+        return sub.rep
+
+    # Ctrl-D / Ctrl-C run in their own programs, next to the main session
+    with futures.ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(abort, kind) for kind in ("eof", "sigint")]
+        case = Case("visual", 20, 15, (0, 0), (19, 14), True)
+        out = ctx.generate(case, keep_live=True)
+        live = out.live
+        try:
+            visual_session(ctx, case, out, live)
+        finally:
+            live.stop()
+        for job in jobs:
+            job.result().replay(rep)
 
 
 def visual_session(ctx, case, out, live):
@@ -1970,7 +2050,10 @@ def visual_session(ctx, case, out, live):
     if out.file_text is None:
         rep.skip("display", "no output file: " + out.status())
         return
-    live.pump(1.5)
+    live.settle(1.5, quiet=0.5)
+    if not menu_keys(live.text):
+        # nothing that looks like a menu yet: a slow first draw
+        live.settle(1.5, quiet=0.5, min_new=1)
     text = live.text
     if not live.alive():
         if TRACEBACK in text:
@@ -2002,8 +2085,15 @@ def visual_session(ctx, case, out, live):
             continue
         before_total = live.total
         before_file = read_text(ctx.ws.path(case.out))
-        live.send(keys[act].encode() + nl)
-        live.pump(2.0)
+        sent = keys[act].encode() + nl
+        live.send(sent)
+        # the echo of the key is a few bytes: wait for a real redraw
+        live.settle(2.0, quiet=0.4, min_new=len(sent) * 2 + 4)
+        if act == "regen":
+            # the file may be written after the redraw
+            path = ctx.ws.path(case.out)
+            live.wait_for(lambda: read_text(path) != before_file and
+                          file_complete(read_text(path) or ""), 1.5)
         now = live.text
         if now.count(TRACEBACK) > text.count(TRACEBACK):
             ko(rep, f"{label} key {keys[act]!r}: no crash", False, "review",
@@ -2049,7 +2139,7 @@ def visual_abort(ctx, kind):
     try:
         if out.file_text is None or not live.alive():
             return
-        live.pump(1.0)
+        live.settle(1.0, quiet=0.4)
         before = live.text
         start_total = live.total
         what = "Ctrl-D (end of input)" if kind == "eof" else "Ctrl-C"
@@ -2767,10 +2857,38 @@ def main():
     with core.Workspace(args.project, keep=args.keep,
                         prefix="42next-amz-") as ws:
         ctx = Ctx(args, rep, ws)
-        for gid, fn in ORDER:
-            if core.selected(args, gid):
-                fn(ctx)
+        run_groups(ctx, [(g, f) for g, f in ORDER if core.selected(args, g)])
     return rep.finish()
+
+
+def run_groups(ctx, todo):
+    """Run the groups at the same time (most of the time is spent waiting
+    for the student's program), print them in the usual order. The visual
+    group waits for the others: its timings need a quiet machine."""
+    def background(fn):
+        sub = copy.copy(ctx)
+        sub.rep = core.Recorder(ctx.rep.verbose)
+        sub.timeouts = 0
+        fn(sub)
+        return sub.rep
+
+    workers = max(2, min(8, os.cpu_count() or 2))
+    pool = futures.ThreadPoolExecutor(max_workers=workers)
+    try:
+        jobs = {gid: pool.submit(background, fn) for gid, fn in todo
+                if gid != "visual"}
+        for gid, fn in todo:
+            if gid == "visual":
+                futures.wait(list(jobs.values()))
+                fn(ctx)
+            else:
+                jobs[gid].result().replay(ctx.rep)
+    except BaseException:
+        # Ctrl-C or a tester bug: stop the programs still running
+        kill_all()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    pool.shutdown()
 
 
 if __name__ == "__main__":

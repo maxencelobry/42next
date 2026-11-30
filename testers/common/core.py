@@ -160,7 +160,39 @@ def header(title, project, note=None, verbose=False, subject=None):
 
 def quick_skip(rep, what):
     """The one line every tester prints in --quick mode."""
+    if isinstance(rep, Recorder):
+        rep.calls.append(("quick_skip", (what,), {}))
+        return
     print(f"  {yellow('SKIP')} {dim('quick mode: ' + what)}")
+
+
+class Recorder:
+    """A Report stand-in for a group run in a thread: it records the calls,
+    replay() then prints them on the real Report, in the usual order."""
+
+    PLAIN = ("section", "warn", "skip", "info", "old_subject", "big_warning")
+
+    def __init__(self, verbose=False):
+        self.verbose = verbose
+        self.calls = []
+
+    def check(self, name, ok, expected=None, got=None, detail=None):
+        self.calls.append(("check", (name, ok),
+                           {"expected": expected, "got": got,
+                            "detail": detail}))
+        return bool(ok)
+
+    def __getattr__(self, attr):
+        if attr in Recorder.PLAIN:
+            return lambda *a, **k: self.calls.append((attr, a, k))
+        raise AttributeError(attr)
+
+    def replay(self, rep):
+        for name, a, k in self.calls:
+            if name == "quick_skip":
+                quick_skip(rep, *a)
+            else:
+                getattr(rep, name)(*a, **k)
 
 
 class Report:

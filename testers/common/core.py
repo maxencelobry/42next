@@ -906,6 +906,35 @@ def _builds_with_clang(ws_dir, name):
     return res.rc == 0 and os.path.exists(os.path.join(ws_dir, name))
 
 
+COMPILERS = re.compile(r"^(\S*/)?(cc|gcc|clang|c\+\+|g\+\+)(-\d+)?$")
+
+
+def compile_lines(ws_dir):
+    """The compile commands (with -c and a .c file) that `make` would run,
+    from `make -n -B` in a scratch copy. [] when make cannot tell."""
+    if not have("make"):
+        return []
+    dry = os.path.join(os.path.dirname(ws_dir),
+                       "make_n_" + os.path.basename(ws_dir))
+    shutil.rmtree(dry, ignore_errors=True)
+    try:
+        shutil.copytree(ws_dir, dry, symlinks=True)
+        res = run(["make", "-n", "-B"], cwd=dry, timeout=60)
+    except (OSError, shutil.Error):
+        return []
+    finally:
+        shutil.rmtree(dry, ignore_errors=True)
+    if res.rc != 0:
+        return []
+    out = []
+    for line in res.out.decode("utf-8", "replace").splitlines():
+        words = line.split()
+        if (words and COMPILERS.match(words[0]) and "-c" in words
+                and any(w.endswith(".c") for w in words)):
+            out.append(line.strip())
+    return out
+
+
 def check_makefile(rep, ws_dir, name, rules=("$(NAME)", "all", "clean",
                                              "fclean", "re"),
                    extra_rules=(), bonus=False):
@@ -933,14 +962,32 @@ def check_makefile(rep, ws_dir, name, rules=("$(NAME)", "all", "clean",
     rep.check(f"rules: {', '.join(list(rules) + list(extra_rules))}",
               not missing, detail=detail)
 
-    m = re.search(r"^\s*CC\s*[:?]?=\s*(\S+)", text, re.M)
-    cc = m.group(1) if m else None
-    rep.check("compiler is cc", cc in (None, "cc"),
-              expected="CC = cc", got=f"CC = {cc}")
-    flags_ok = all(f in text for f in CFLAGS)
-    rep.check("flags -Wall -Wextra -Werror", flags_ok,
-              detail=None if flags_ok else
-              "missing: " + ", ".join(f for f in CFLAGS if f not in text))
+    compiles = compile_lines(ws_dir)
+    if compiles:
+        # what make really runs: a gcc recipe or flags that never reach
+        # the command line are caught, whatever the variable names
+        other_cc = [c for c in compiles
+                    if os.path.basename(c.split()[0]) != "cc"]
+        rep.check("compiler is cc", not other_cc,
+                  expected="cc", got=other_cc[0][:120] if other_cc else None,
+                  detail="from make -n: the subject asks to compile with cc"
+                  if other_cc else None)
+        no_flags = [c for c in compiles
+                    if not all(f in c.split() for f in CFLAGS)]
+        rep.check("flags -Wall -Wextra -Werror", not no_flags,
+                  detail=None if not no_flags else
+                  "a compile line without them (make -n):\n"
+                  + no_flags[0][:160])
+    else:
+        m = re.search(r"^\s*CC\s*[:?]?=\s*(\S+)", text, re.M)
+        cc = m.group(1) if m else None
+        rep.check("compiler is cc", cc in (None, "cc"),
+                  expected="CC = cc", got=f"CC = {cc}")
+        flags_ok = all(f in text for f in CFLAGS)
+        rep.check("flags -Wall -Wextra -Werror", flags_ok,
+                  detail=None if flags_ok else
+                  "missing: " + ", ".join(f for f in CFLAGS
+                                          if f not in text))
 
     res = run(["make"], cwd=ws_dir, timeout=300)
     built = os.path.exists(os.path.join(ws_dir, name))

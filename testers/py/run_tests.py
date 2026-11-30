@@ -95,6 +95,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
@@ -120,7 +121,29 @@ def IGNORE_COPY(directory, names):
 
 CHILD_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
              "PYTHONHASHSEED": "0"}
-NOTES: list = []    # remarks gathered while matching (shown as WARN)
+
+
+class _Notes(threading.local):
+    """Remarks gathered while matching (shown as WARN). One list per
+    thread: the tests run in threads."""
+
+    def __init__(self):
+        self.items = []
+
+    def append(self, text):
+        self.items.append(text)
+
+    def extend(self, texts):
+        self.items.extend(texts)
+
+    def clear(self):
+        self.items = []
+
+    def __iter__(self):
+        return iter(list(self.items))
+
+
+NOTES = _Notes()
 
 
 def child_env():
@@ -586,7 +609,7 @@ def child_main(req_path, res_path):
         ok, detail = False, f"tester error: {exc.__class__.__name__}: {exc}"
     with (tracker.real if tracker else open)(res_path, "w",
                                              encoding="utf-8") as fh:
-        json.dump({"ok": ok, "detail": detail, "notes": NOTES}, fh)
+        json.dump({"ok": ok, "detail": detail, "notes": list(NOTES)}, fh)
     sys.stdout.flush()
     os._exit(0)
 
@@ -2359,6 +2382,39 @@ def main(argv=None):
     pool = ThreadPoolExecutor(
         max_workers=max(1, min(len(present), (os.cpu_count() or 2) // 2)))
     lints = {n: pool.submit(lint, exercises[n]) for n in present}
+
+    def split(ex):
+        """(blocked, runnable): the tests that need a missing package, by
+        reason, and the others."""
+        tests = [] if args.lint_only else ex.get("tests", [])
+        blocked: dict = {}
+        runnable = []
+        for test in tests:
+            absent = missing_packages(test.get("requires",
+                                               ex.get("requires")))
+            if not absent:
+                runnable.append(test)
+                continue
+            for pkg, _ in absent:
+                _note_missing_lib(pkg["pip"])
+            blocked.setdefault(missing_reason(absent), []).append(test)
+        return blocked, runnable
+
+    def run_one(test, ex):
+        NOTES.clear()
+        try:
+            status, detail = run_test(test, ex, project)
+        except Exception as exc:  # noqa: BLE001 - keep going
+            status, detail = False, \
+                f"tester error: {exc.__class__.__name__}: {exc}"
+        return status, detail, list(NOTES)
+
+    # every test runs in its own sandbox: all of them at the same time,
+    # reported in order below
+    plans = {n: split(exercises[n]) for n in present}
+    runner = ThreadPoolExecutor(max_workers=os.cpu_count() or 2)
+    results_of = {n: [runner.submit(run_one, t, exercises[n])
+                      for t in plans[n][1]] for n in present}
     ran = 0
     try:
         for n, ex in enumerate(exercises):
@@ -2371,20 +2427,9 @@ def main(argv=None):
                 continue
             ran += 1
             rep.section(label(ex), gid=ex["id"])
-            tests = [] if args.lint_only else ex.get("tests", [])
             # tests that need a missing package: one SKIP line per reason,
             # the other tests still run
-            blocked: dict = {}
-            runnable = []
-            for test in tests:
-                absent = missing_packages(test.get("requires",
-                                                   ex.get("requires")))
-                if not absent:
-                    runnable.append(test)
-                    continue
-                for pkg, _ in absent:
-                    _note_missing_lib(pkg["pip"])
-                blocked.setdefault(missing_reason(absent), []).append(test)
+            blocked, runnable = plans[n]
             for why, skipped in blocked.items():
                 rep.skip(skipped[0].get("name", "test") if len(skipped) == 1
                          else f"{len(skipped)} behaviour tests", why,
@@ -2396,15 +2441,9 @@ def main(argv=None):
                     ok, detail = check_defines(path, names)
                     rep.check("defines " + ", ".join(names), ok,
                               detail=detail or None)
-            tests = runnable
-            for test in tests:
-                NOTES.clear()
+            for test, job in zip(runnable, results_of[n]):
                 name = test.get("name", "test")
-                try:
-                    status, detail = run_test(test, ex, project)
-                except Exception as exc:  # noqa: BLE001 - keep going
-                    status, detail = False, \
-                        f"tester error: {exc.__class__.__name__}: {exc}"
+                status, detail, notes = job.result()
                 if status is None:
                     rep.skip(name, detail)
                 elif not status and test.get("severity") == "warn":
@@ -2413,7 +2452,7 @@ def main(argv=None):
                     rep.check(name, status, detail=detail or None)
                 # a note says why a passing check is only a warning; on a
                 # failed check it would contradict the KO
-                for note in dict.fromkeys(NOTES if status else []):
+                for note in dict.fromkeys(notes if status else []):
                     rep.warn(note)
             results = [] if args.lint_only else static_checks(ex, project)
             results += lints[n].result() if n in lints else []
@@ -2425,6 +2464,7 @@ def main(argv=None):
                 else:
                     rep.check(name, status == "ok", detail=detail or None)
     finally:
+        runner.shutdown(wait=True, cancel_futures=True)
         pool.shutdown(wait=True, cancel_futures=True)
     if ran == 0:
         rep._close()

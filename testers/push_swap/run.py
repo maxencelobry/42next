@@ -18,6 +18,7 @@ The project is never written to: everything runs in a core.Workspace copy.
 """
 
 import argparse
+import copy
 import itertools
 import os
 import re
@@ -304,7 +305,8 @@ def libft_through_make(directory, text, rel="libft"):
         re.search(r"\$[({]MAKE[)}]|(?:^|[\s;&|])make\b", recipes))
 
 
-def build(ctx, with_checks):
+def build(ctx, with_checks, quiet=False):
+    """quiet: the makefile group (in its own copy) reports a broken make."""
     if with_checks:
         ctx.rep.section("makefile")
         # v1.2 has no bonus part: `make bonus` is built (for the checker
@@ -326,7 +328,14 @@ def build(ctx, with_checks):
                           + "\nsubject: the Makefile must compile libft "
                           "with its Makefile")
         return ok
-    res = run(["make"], cwd=ctx.ws.dir, timeout=300)
+    # only a build for the tests (the makefile group checks the real make):
+    # in parallel, plain make when that fails
+    res = run(["make", f"-j{os.cpu_count() or 2}"], cwd=ctx.ws.dir,
+              timeout=300)
+    if res.rc != 0 or not os.path.exists(ctx.binary):
+        res = run(["make"], cwd=ctx.ws.dir, timeout=300)
+    if quiet and not os.path.exists(ctx.binary):
+        return False
     if res.rc != 0 or not os.path.exists(ctx.binary):
         ctx.rep.section("build")
         ctx.rep.check("make builds push_swap", False,
@@ -1321,8 +1330,14 @@ def g_leaks(ctx):
     cases = normal + errors
 
     def one(case):
-        return core.valgrind([ctx.binary, *case[1]], cwd=ctx.ws.dir,
-                             timeout=max(120, ctx.timeout * 6))
+        # without --track-origins first (about twice as fast); a run that
+        # is not clean runs again with it, for the report
+        kw = {"cwd": ctx.ws.dir, "timeout": max(120, ctx.timeout * 6)}
+        res, leaks = core.valgrind([ctx.binary, *case[1]], origins=False,
+                                   **kw)
+        if not res.timed_out and (res.crashed or not leaks.clean):
+            res, leaks = core.valgrind([ctx.binary, *case[1]], **kw)
+        return res, leaks
 
     # every valgrind run at the same time, reported in order
     workers = max(1, min(len(cases), os.cpu_count() or 2))
@@ -1359,25 +1374,59 @@ def main():
         core.quick_skip(rep, "no valgrind, p100 3 runs, p500 1 run, "
                         "24 of the 120 five-number permutations")
     with core.Workspace(args.project, keep=args.keep,
-                        prefix="42next-ps-") as ws:
+                        prefix="42next-ps-") as ws, \
+            ThreadPoolExecutor(max_workers=3) as pool:
         ctx = Ctx(rep, ws, opts)
+        # the parts that take time run at the same time, each with its own
+        # report; everything is printed in the usual order at the end
+        parts = []
+
+        def later(fn, *a, c=None):
+            sub = copy.copy(c or ctx)
+            sub.rep = core.Recorder(args.verbose)
+            fn(sub, *a)
+            return sub.rep
+
+        def makefile_checks():
+            # its own copy: make, the relink and make re are checked as
+            # they are, while the tests use a parallel build
+            with core.Workspace(args.project, keep=args.keep,
+                                prefix="42next-ps-mk-") as mk:
+                sub = copy.copy(ctx)
+                sub.ws = mk
+                sub.binary = mk.path("push_swap")
+                return later(build, True, c=sub)
+
         if sel("norm"):
-            g_norm(ctx)
-        if sel("readme"):
-            g_readme(ctx)
-        if sel("repo"):
-            g_repo(ctx)
-        if not any(sel(g) for g in needs_bin):
-            return rep.finish()
-        if not build(ctx, sel("makefile")) or not os.path.exists(ctx.binary):
-            if not os.path.exists(ctx.binary):
-                run(["make"], cwd=ws.dir, timeout=300)
-            if not os.path.exists(ctx.binary):
-                rep.section("build")
-                rep.check("push_swap binary available for the tests", False,
-                          detail="nothing else can be tested")
-                return rep.finish()
-        detect_checker(ctx)
+            parts.append(pool.submit(later, g_norm))
+        for gid, fn in (("readme", g_readme), ("repo", g_repo)):
+            if sel(gid):
+                parts.append(later(fn))
+        if any(sel(g) for g in needs_bin):
+            if sel("makefile"):
+                parts.append(pool.submit(makefile_checks))
+            parts.append(later(test_groups, sel, args))
+        for p in parts:
+            (p if isinstance(p, core.Recorder) else p.result()).replay(rep)
+        return rep.finish()
+
+
+def test_groups(ctx, sel, args):
+    rep = ctx.rep
+    build(ctx, False, quiet=sel("makefile"))
+    if not os.path.exists(ctx.binary):
+        rep.section("build")
+        rep.check("push_swap binary available for the tests", False,
+                  detail="nothing else can be tested")
+        return
+    detect_checker(ctx)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # valgrind is the slowest group: it runs next to the others
+        leaks = None
+        if sel("leaks"):
+            sub = copy.copy(ctx)
+            sub.rep = core.Recorder(args.verbose)
+            leaks = (sub.rep, pool.submit(g_leaks, sub))
         if sel("functions"):
             bins = [ctx.binary] + ([bonus_checker_path(ctx)]
                                    if bonus_checker_path(ctx) else [])
@@ -1400,11 +1449,12 @@ def main():
             g_bench(ctx)
         if sel("checker"):
             g_checker(ctx)
-        if sel("leaks"):
-            g_leaks(ctx)
-        if sel("perf"):
-            g_perf(ctx)
-        return rep.finish()
+        if leaks:
+            leaks[1].result()
+            leaks[0].replay(rep)
+    if sel("perf"):
+        # alone: it measures
+        g_perf(ctx)
 
 
 if __name__ == "__main__":

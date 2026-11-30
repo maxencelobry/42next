@@ -193,13 +193,26 @@ function noPython() {
   process.exit(2);
 }
 
+// The parts of a tester only change with its files: kept in a small cache,
+// so a command does not start python once more just to list them.
+const GROUPS_CACHE = path.join(HOME, '.cache', '42next-groups.json');
 function groups(p) {
-  if (!fs.existsSync(path.join(T, p.tester))) return null;
+  const file = path.join(T, p.tester);
+  if (!fs.existsSync(file)) return null;
+  const deps = [file, path.join(T, 'common', 'core.py'), ...(p.kind === 'py' ? [path.join(T, 'py', 'specs', `${p.id}.json`)] : [])];
+  const key = deps.join('|');
+  const stamp = deps.map((f) => { try { const s = fs.statSync(f); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } }).join('|');
+  let cache = {};
+  try { cache = JSON.parse(read(GROUPS_CACHE)) || {}; } catch { /* none yet */ }
+  if (cache[key] && cache[key].stamp === stamp && Array.isArray(cache[key].list)) return cache[key].list;
   if (!PY_FOUND) noPython();
   const r = spawnSync(PY, [...testerArgs(p), '--list'], { encoding: 'utf8' });
   if (r.error) noPython();
   if (r.status !== 0) return [];
-  return r.stdout.split('\n').filter(Boolean).map((l) => { const [id, ...rest] = l.split('\t'); return { id, label: rest.join(' · ') || id }; });
+  const list = r.stdout.split('\n').filter(Boolean).map((l) => { const [id, ...rest] = l.split('\t'); return { id, label: rest.join(' · ') || id }; });
+  cache[key] = { stamp, list };     // one entry per tester (and spec)
+  try { fs.mkdirSync(path.dirname(GROUPS_CACHE), { recursive: true }); fs.writeFileSync(GROUPS_CACHE, JSON.stringify(cache)); } catch { /* read-only home: no cache */ }
+  return list;
 }
 
 // A virtual environment in a Python project, or up to 2 folders above it:

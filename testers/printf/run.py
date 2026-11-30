@@ -404,8 +404,9 @@ def group_header(rep, ws, build):
               True)
     with open(hdr, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
-    proto = re.search(r"\bint\s+ft_printf\s*\(\s*const\s+char\s*\*\s*\w*\s*,"
-                      r"\s*\.\.\.\s*\)\s*;", text)
+    # const char * and char const * are the same type
+    proto = re.search(r"\bint\s+ft_printf\s*\(\s*(?:const\s+char|char\s+"
+                      r"const)\s*\*\s*\w*\s*,\s*\.\.\.\s*\)\s*;", text)
     rep.check("contains the prototype int ft_printf(const char *, ...);",
               bool(proto))
     b = build.get()

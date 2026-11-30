@@ -310,6 +310,103 @@ def cases():
              # behaviour tests fail instead
              want=[r"KO +(defines SpaceStation|SpaceStation)"], rc=1))
 
+    # ------------------------------------------------------------ 2026-11-30
+    add(Case("libft gcc recipe: compiler is not cc", "ft_libft", "libft",
+             ["--only", "makefile"],
+             mutate=lambda d: sub(d + "/Makefile", "CC = cc", "CC = gcc"),
+             want=[r"KO +compiler is cc", r"got: +gcc "]))
+    add(Case("libft extra public function is a WARN", "ft_libft", "libft",
+             ["--only", "functions"],
+             mutate=lambda d: (
+                 append(d + "/ft_strlen.c", "\nint\tft_strcmp(const char *a, "
+                        "const char *b)\n{\n\twhile (*a && *a == *b)\n\t{\n"
+                        "\t\ta++;\n\t\tb++;\n\t}\n\treturn ((unsigned char)*a"
+                        " - (unsigned char)*b);\n}\n"),
+                 sub(d + "/libft.h", "#endif", "int\tft_strcmp(const char *a,"
+                     " const char *b);\n#endif")),
+             want=[r"WARN extra public functions", r"ft_strcmp \(ft_strlen"],
+             never=[r"not static: .*ft_strcmp"]))
+    add(Case("libft file with several functions: allowed list", "ft_libft",
+             "libft", ["--only", "functions"],
+             mutate=lambda d: (
+                 write(d + "/ft_is_utils.c", HDR + "#include <stdlib.h>\n\n"
+                       "int\tft_isalpha(int c)\n{\n\tfree(malloc(1));\n"
+                       "\treturn ((c >= 'a' && c <= 'z') || (c >= 'A' && "
+                       "c <= 'Z'));\n}\n\nint\tft_isdigit(int c)\n{\n"
+                       "\treturn (c >= '0' && c <= '9');\n}\n"),
+                 remove(d + "/ft_isalpha.c", d + "/ft_isdigit.c"),
+                 sub(d + "/Makefile", "ft_isalpha.c \\\n\t\tft_isdigit.c",
+                     "ft_is_utils.c")),
+             want=[r"ft_is_utils\.o: free, malloc \(allowed: none\)"]))
+    add(Case("README setext headings and French 'ai'", "ft_libft", "libft",
+             ["--only", "readme"],
+             mutate=lambda d: write(
+                 d + "/README.md", "*This activity has been created as part "
+                 "of the 42 curriculum by mlobry.*\n\nDescription\n"
+                 "===========\nA C library.\n\nInstructions\n------------\n"
+                 "make\n\nResources\n---------\nJe n'ai rien utilise.\n"),
+             want=[r"KO +Resources explain how AI was used"],
+             never=[r'"Description" section', r'"Resources" section']))
+    add(Case("printf prototype char const *", "ft_printf", "printf",
+             ["--only", "files"],
+             mutate=lambda d: (
+                 shutil.move(d + "/includes/printf.h",
+                             d + "/includes/ft_printf.h"),
+                 sub(d + "/includes/ft_printf.h", "ft_printf(const char *str",
+                     "ft_printf(char const *str")),
+             never=[r"KO +contains the prototype"]))
+    add(Case("printf file-scope static is a KO", "ft_printf", "printf",
+             ["--only", "functions"],
+             mutate=lambda d: append(d + "/src/ft_printf.c",
+                                     "\nstatic int\tg_count;\n\nint\tpf_count"
+                                     "(void)\n{\n\treturn (g_count++);\n}\n"),
+             want=[r"KO +no global variable", r"g_count \(ft_printf\.o\)"]))
+    add(Case("printf without -fPIC is only a note", "ft_printf", "printf",
+             ["--only", "makefile"],
+             mutate=lambda d: sub(d + "/Makefile", "FLAGS = -Wall",
+                                  "FLAGS = -fno-pic -fno-pie -Wall"),
+             want=[r"note: libftprintf\.a cannot be linked"],
+             never=[r"KO .*shared object", r"WARN .*shared object"]))
+    add(Case("gnl without bonus: all checks passed", "ft_gnl", "gnl",
+             ["--only", "bonus,basic", "--quick"],
+             want=[r"^RESULT \d+/\d+  all checks passed"], rc=0))
+    add(Case("push_swap libft in lib/libft", "push_swap", "push_swap",
+             ["--only", "makefile", "--verbose"],
+             mutate=lambda d: (os.makedirs(d + "/lib"),
+                               shutil.move(d + "/libft", d + "/lib/libft"),
+                               sub(d + "/Makefile", "LIBFTDIR := libft",
+                                   "LIBFTDIR := lib/libft")),
+             want=[r"OK +libft built through its own Makefile"]))
+    add(Case("datadeck act(creature, opponent)", "ft_data_deck", "py",
+             ["--spec", spec("datadeck"), "--only", "ex2", "--quick"],
+             mutate=lambda d: (
+                 subprocess.run(["sed", "-i", "s/def act(self, creature: "
+                                 "Creature) -> None:/def act(self, creature: "
+                                 "Creature, opponent: Creature) -> None:/",
+                                 d + "/ex2/strategy.py"], check=True),
+                 sub(d + "/tournament.py", "first_strategy.act(first)",
+                     "first_strategy.act(first, second)"),
+                 sub(d + "/tournament.py", "second_strategy.act(second)",
+                     "second_strategy.act(second, first)")),
+             never=[r"KO +act\(\) on an invalid"], rc=0))
+    add(Case("the matrix: a 'requests' string is not a use", "ft_the_matrix",
+             "py", ["--spec", spec("the_matrix"), "--only", "ex1", "--quick"],
+             mutate=lambda d: append(d + "/ex1/loading.py",
+                                     '\nOPTIONAL = "requests"\n'),
+             never=[r"missing: +requests"]))
+    add(Case("cli commit from a folder above the project", "ft_libft", None,
+             cli=["commit", "files"],
+             mutate=lambda d: git_sub_project(d),
+             want=[r"testing the last commit"],
+             never=[r"KO +Makefile at the root", r"no file in"]))
+    add(Case("cli lint on A-Maze-ing", "ft_a_maze_ing", None, cli=["lint"],
+             want=[r"== lint =="], never=[r"has no lint check"]))
+    add(Case("cli libft inside push_swap is a libft", "push_swap", None,
+             cli=["list", "libft"], want=[r"^libft · "]))
+    add(Case("cli a missing path is an error", "ft_libft", None,
+             cli=["ft_nope.c"], want=[r"ft_nope\.c: no such file or folder"],
+             rc=2))
+
     # ------------------------------------------------------------ smoke
     for tester in [*C.values(), "py", *SMOKE]:
         add(Case(f"{tester} --list", None, tester,
@@ -337,6 +434,19 @@ def cases():
 
 def spec(name):
     return os.path.join(SPECS, name + ".json")
+
+
+def git_sub_project(d):
+    """d/proj holds the project, d is a git repository with one commit:
+    42next commit, run from d, must export proj/ (not an empty tree)."""
+    proj = os.path.join(d, "proj")
+    os.makedirs(proj)
+    for n in os.listdir(d):
+        if n != "proj":
+            shutil.move(os.path.join(d, n), os.path.join(proj, n))
+    git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+        subprocess.run(git + args, check=True, capture_output=True)
 
 
 def empty_first(d, py):

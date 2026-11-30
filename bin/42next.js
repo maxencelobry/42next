@@ -319,7 +319,7 @@ function snapshot(dir, acc = []) {
   for (const n of ls(dir)) {
     const p = path.join(dir, n);
     let st; try { st = fs.statSync(p); } catch { continue; }
-    if (st.isDirectory()) { if (!SKIP.has(n) && !GARBAGE_DIRS.has(n) && !n.startsWith('.')) snapshot(p, acc); } else if (WATCHED.test(n)) acc.push(`${p}:${st.mtimeMs}:${st.size}`);
+    if (st.isDirectory()) { if (!skipDir(dir, n) && !GARBAGE_DIRS.has(n) && !n.startsWith('.')) snapshot(p, acc); } else if (WATCHED.test(n)) acc.push(`${p}:${st.mtimeMs}:${st.size}`);
   }
   return acc.join('\n');
 }
@@ -357,6 +357,8 @@ function askStar() {
 const GARBAGE_DIRS = new Set(['__pycache__', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.dSYM']);
 const GARBAGE_FILE = /(\.pyc|\.pyo|\.o|\.d|\.gch|\.swp)$|^(\.DS_Store|a\.out|vgcore\.\d+|core)$/;
 const SKIP = new Set(['.git', 'node_modules', '.venv', 'venv']);
+// never walk into a virtual environment, whatever its name (env, .env...)
+const skipDir = (dir, n) => SKIP.has(n) || exists(dir, n, 'pyvenv.cfg');
 
 function findGarbage(dir, out = []) {
   for (const n of ls(dir)) {
@@ -365,7 +367,7 @@ function findGarbage(dir, out = []) {
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
       if (GARBAGE_DIRS.has(n) || n.endsWith('.dSYM')) out.push(p);
-      else if (!SKIP.has(n)) findGarbage(p, out);
+      else if (!skipDir(dir, n)) findGarbage(p, out);
     } else if (GARBAGE_FILE.test(n)) out.push(p);
   }
   return out;

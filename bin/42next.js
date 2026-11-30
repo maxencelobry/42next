@@ -161,8 +161,12 @@ function detect(start) {
   // one exercise file is enough: a project you just started (only ex0/) is found
   const list = [...best.values()];
   // closest to where you are first, a libft inside another project last
-  const dist = (f) => (f.dir === start ? 0 : start.startsWith(f.dir) ? 1 : 2) + (f.id === 'libft' && path.basename(f.dir) === 'libft' ? 3 : 0);
-  list.sort((a, b) => dist(a) - dist(b) || b.s - a.s);
+  // (unless you are standing in that libft)
+  const dist = (f) => (f.dir === start ? 0 : start.startsWith(f.dir) ? 1 : 2)
+    + (f.id === 'libft' && f.dir !== start && path.basename(f.dir) === 'libft' ? 3 : 0);
+  // a libft often holds get_next_line.c: with libft.h there, it is a libft
+  const rank = (f) => (f.id === 'gnl' && exists(f.dir, 'libft.h') && list.some((o) => o.id === 'libft' && o.dir === f.dir) ? 1 : 0);
+  list.sort((a, b) => dist(a) - dist(b) || rank(a) - rank(b) || b.s - a.s);
   // the exercise you are standing in, for python projects
   for (const f of list) {
     if (f.kind !== 'py') continue;

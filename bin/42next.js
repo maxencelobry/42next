@@ -513,7 +513,8 @@ async function lineSelect(title, items) {
   const pick = [];
   for (const it of items) {
     if (it.section !== undefined) console.log(dim(it.section));
-    else if (it.value !== undefined) { pick.push(it); console.log(`  ${pick.length}. ${it.label}`); }
+    // the hint tells two "libft" apart (their folders)
+    else if (it.value !== undefined) { pick.push(it); console.log(`  ${pick.length}. ${it.label}${it.hint ? dim(`  ${it.hint}`) : ''}`); }
   }
   const n = parseInt(await prompt('> '), 10);
   return n >= 1 && n <= pick.length ? pick[n - 1].value : null;

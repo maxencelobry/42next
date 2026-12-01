@@ -1387,11 +1387,10 @@ def main():
             fn(sub, *a)
             return sub.rep
 
-        def makefile_checks():
+        def makefile_checks(mk):
             # its own copy: make, the relink and make re are checked as
             # they are, while the tests use a parallel build
-            with core.Workspace(args.project, keep=args.keep,
-                                prefix="42next-ps-mk-") as mk:
+            with mk:
                 sub = copy.copy(ctx)
                 sub.ws = mk
                 sub.binary = mk.path("push_swap")
@@ -1404,7 +1403,10 @@ def main():
                 parts.append(later(fn))
         if any(sel(g) for g in needs_bin):
             if sel("makefile"):
-                parts.append(pool.submit(makefile_checks))
+                # copied from the first copy, before anything is built in it
+                mk = core.Workspace(args.project, keep=args.keep,
+                                    prefix="42next-ps-mk-", source=ws)
+                parts.append(pool.submit(makefile_checks, mk))
             parts.append(later(test_groups, sel, args))
         for p in parts:
             (p if isinstance(p, core.Recorder) else p.result()).replay(rep)

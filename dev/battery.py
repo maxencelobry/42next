@@ -44,8 +44,10 @@ PY = {
 }
 # C (and non-spec) projects: folder name -> tester
 C = {"ft_libft": "libft", "ft_printf": "printf", "ft_gnl": "gnl",
-     "push_swap": "push_swap", "ft_a_maze_ing": "amazeing"}
-# testers with no sample project: smoke cases only
+     "push_swap": "push_swap", "ft_a_maze_ing": "amazeing",
+     "netpractice": "netpractice"}
+# testers with no sample project: smoke cases only (netpractice has one,
+# its smoke cases stay)
 SMOKE = ["born2beroot", "netpractice", "inception", "pacman"]
 
 
@@ -310,6 +312,13 @@ def cases():
              # behaviour tests fail instead
              want=[r"KO +(defines SpaceStation|SpaceStation)"], rc=1))
 
+    # ------------------------------------------------------------ 2026-12-01
+    add(Case("netpractice bad IP is KO", "netpractice", "netpractice",
+             ["--only", "values"],
+             mutate=lambda d: sub(d + "/level1.json", '"104.99.23.11"',
+                                  '"104.99.23.300"'),
+             want=[r"KO +.*level1", r"104\.99\.23\.300"]))
+
     # ------------------------------------------------------------ 2026-11-30
     add(Case("libft gcc recipe: compiler is not cc", "ft_libft", "libft",
              ["--only", "makefile"],
@@ -408,7 +417,7 @@ def cases():
              rc=2))
 
     # ------------------------------------------------------------ smoke
-    for tester in [*C.values(), "py", *SMOKE]:
+    for tester in dict.fromkeys([*C.values(), "py", *SMOKE]):
         add(Case(f"{tester} --list", None, tester,
                  ["--list"] + (["--spec", spec("growing_code")]
                                if tester == "py" else []),

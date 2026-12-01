@@ -1134,6 +1134,9 @@ class Ctx:
                     break
         self.cache = {}         # (name, config) -> Future of an Outcome
         self.lock = threading.Lock()
+        # programs generating at the same time (all groups together): no
+        # more than the CPUs, so a case gets the time it would get alone
+        self.slots = threading.BoundedSemaphore(max(2, os.cpu_count() or 2))
         self.timeouts = 0
 
     def where(self, case):
@@ -1163,10 +1166,19 @@ class Ctx:
                 fut = self.cache[key] = futures.Future()
         if mine:
             try:
-                fut.set_result(self._generate(case, False))
+                with self.slots:
+                    fut.set_result(self._generate(case, False))
             except BaseException as exc:
                 fut.set_exception(exc)
         return fut.result()
+
+    def prefetch(self, cases):
+        """Generate the cases at the same time (the checks then read them
+        in order)."""
+        cases = [c for c in cases if not (c.big and self.args.quick)]
+        if len(cases) > 1:
+            with futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+                list(pool.map(lambda c: self.generate(c), cases))
 
     def _generate(self, case, keep_live):
         cfg = self.write_cfg(case.cfg_name, case.text(self.extras))
@@ -1667,65 +1679,74 @@ def error_cases(ctx):
     return cases
 
 
-def group_errors(ctx):
-    rep = ctx.rep
-    rep.section("errors")
-    if not ctx.has_main:
-        rep.skip("errors", f"no {MAIN}")
-        return
-    hangs = 0
-    for cid, label, spec, refuse, quote in error_cases(ctx):
-        if hangs >= 2:
-            rep.skip("rest of the errors group", "2 timeouts")
-            break
-        out = f"amz_err_{cid}.txt"
-        argv, content = None, None
-        if isinstance(spec, dict):
-            content = cfg_with(ctx, out, changes=spec)
-        elif isinstance(spec, str):
-            content = spec
-        else:
-            kind, val = spec
-            if kind == "args":
-                argv = list(val)
-            elif kind == "args2":
-                p = ctx.write_cfg(f"err_{cid}.txt", cfg_with(ctx, out))
-                argv = [p, p]
-            elif kind == "missing":
-                argv = [os.path.join(ctx.cfg_dir, "does_not_exist.txt")]
-            elif kind == "dir":
-                d = os.path.join(ctx.cfg_dir, "a_folder")
-                os.makedirs(d, exist_ok=True)
-                argv = [d]
-            elif kind == "drop":
-                content = cfg_with(ctx, out, drop=(val,))
-            elif kind == "replace":
-                key, line = val
-                content = cfg_with(ctx, out, drop=(key,), add=(line,))
-            elif kind == "add":
-                content = cfg_with(ctx, out, add=(val,))
-            elif kind == "bytes":
-                content = val
-        if argv is None:
-            argv = [ctx.write_cfg(f"err_{cid}.txt", content)]
-        shown = f"python3 {MAIN} " + " ".join(
-            os.path.basename(a) for a in argv)
-        if content is not None and not isinstance(content, bytes):
-            shown += "\nconfig: " + " | ".join(
-                ln for ln in content.splitlines()) if content else \
-                "\nconfig: (empty file)"
-        out_path = os.path.join(ctx.ws.dir, out)
-        for stale in (out_path,):
-            if os.path.isfile(stale):
-                os.remove(stale)
+def run_error(ctx, cid, spec):
+    """Run one invalid configuration. -> (output file name, its path, the
+    command shown, accepted, still running, screen, exit code)."""
+    out = f"amz_err_{cid}.txt"
+    argv, content = None, None
+    if isinstance(spec, dict):
+        content = cfg_with(ctx, out, changes=spec)
+    elif isinstance(spec, str):
+        content = spec
+    else:
+        kind, val = spec
+        if kind == "args":
+            argv = list(val)
+        elif kind == "args2":
+            p = ctx.write_cfg(f"err_{cid}.txt", cfg_with(ctx, out))
+            argv = [p, p]
+        elif kind == "missing":
+            argv = [os.path.join(ctx.cfg_dir, "does_not_exist.txt")]
+        elif kind == "dir":
+            d = os.path.join(ctx.cfg_dir, "a_folder")
+            os.makedirs(d, exist_ok=True)
+            argv = [d]
+        elif kind == "drop":
+            content = cfg_with(ctx, out, drop=(val,))
+        elif kind == "replace":
+            key, line = val
+            content = cfg_with(ctx, out, drop=(key,), add=(line,))
+        elif kind == "add":
+            content = cfg_with(ctx, out, add=(val,))
+        elif kind == "bytes":
+            content = val
+    if argv is None:
+        argv = [ctx.write_cfg(f"err_{cid}.txt", content)]
+    shown = f"python3 {MAIN} " + " ".join(
+        os.path.basename(a) for a in argv)
+    if content is not None and not isinstance(content, bytes):
+        shown += "\nconfig: " + " | ".join(
+            ln for ln in content.splitlines()) if content else \
+            "\nconfig: (empty file)"
+    out_path = os.path.join(ctx.ws.dir, out)
+    if os.path.isfile(out_path):
+        os.remove(out_path)
+    with ctx.slots:
         live = ctx.start(argv)
         live.wait_for(lambda: os.path.isfile(out_path), 8)
         live.pump(0.3)
         accepted = os.path.isfile(out_path) or live.alive()
         running = live.alive()
         live.stop()
-        text = live.text
-        rc = live.rc
+    return out, out_path, shown, accepted, running, live.text, live.rc
+
+
+def group_errors(ctx):
+    rep = ctx.rep
+    rep.section("errors")
+    if not ctx.has_main:
+        rep.skip("errors", f"no {MAIN}")
+        return
+    # every case at the same time (a slot each), reported in order
+    cases = error_cases(ctx)
+    with futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+        runs = list(pool.map(lambda c: run_error(ctx, c[0], c[2]), cases))
+    hangs = 0
+    for (cid, label, spec, refuse, quote), run in zip(cases, runs):
+        if hangs >= 2:
+            rep.skip("rest of the errors group", "2 timeouts")
+            break
+        out, out_path, shown, accepted, running, text, rc = run
         L = f"{label}"
         crashed = TRACEBACK in text or (rc is not None and rc < 0
                                         and not running)
@@ -1803,6 +1824,7 @@ def need_main(ctx, gid):
 
 def run_cases(ctx, cases):
     ctx.timeouts = 0
+    ctx.prefetch(cases)
     for case in cases:
         if case.big and ctx.args.quick:
             core.quick_skip(ctx.rep, f"{case.label}")
@@ -1856,6 +1878,7 @@ def group_pattern(ctx):
     if not need_main(ctx, "pattern"):
         return
     ctx.timeouts = 0
+    ctx.prefetch([EXAMPLE, BOARD_CASES[0], PERFECT_CASES[1]] + SMALL_CASES)
     for case in (EXAMPLE, BOARD_CASES[0], PERFECT_CASES[1]):
         L = case.label
         if ctx.timeouts >= 2:
@@ -1932,6 +1955,7 @@ def group_seed(ctx):
             ("c", "7", True), ("d1", "42", False), ("d2", "42", False)]
     if not ctx.seed_key:
         plan = [("a1", None, True), ("a2", None, True)]
+    ctx.prefetch([seed_case(ctx, f"seed_{n}", s, p) for n, s, p in plan])
     for name, seed, perfect in plan:
         case = seed_case(ctx, f"seed_{name}", seed, perfect)
         out = ctx.generate(case)
@@ -2864,7 +2888,8 @@ def main():
 def run_groups(ctx, todo):
     """Run the groups at the same time (most of the time is spent waiting
     for the student's program), print them in the usual order. The visual
-    group waits for the others: its timings need a quiet machine."""
+    group waits for the ones that run the program: its timings need a
+    quiet machine."""
     def background(fn):
         sub = copy.copy(ctx)
         sub.rep = core.Recorder(ctx.rep.verbose)
@@ -2879,7 +2904,10 @@ def run_groups(ctx, todo):
                 if gid != "visual"}
         for gid, fn in todo:
             if gid == "visual":
-                futures.wait(list(jobs.values()))
+                # the groups that run the student's program are done; pip
+                # and the linters can go on (one CPU each)
+                futures.wait([j for g, j in jobs.items()
+                              if g not in ("package", "build", "lint")])
                 fn(ctx)
             else:
                 jobs[gid].result().replay(ctx.rep)

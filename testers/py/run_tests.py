@@ -119,6 +119,28 @@ def IGNORE_COPY(directory, names):
     return ignored
 
 
+_STAGED: dict = {}     # project -> its local copy (stage_project)
+
+
+def staged(project):
+    """Where the sandboxes copy the project from: one local copy made at
+    the start (much faster than the project itself on a Windows disk in
+    WSL, read again by every test), else the project."""
+    return _STAGED.get(project, project)
+
+
+def stage_project(project):
+    """Copy the project once; returns the folder to remove at the end."""
+    root = tempfile.mkdtemp(prefix="42next-py-src-")
+    work = os.path.join(root, "project")
+    try:
+        shutil.copytree(project, work, ignore=IGNORE_COPY)
+        _STAGED[project] = work
+    except (OSError, shutil.Error):
+        pass                # the sandboxes copy the project itself
+    return root
+
+
 CHILD_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
              "PYTHONHASHSEED": "0"}
 
@@ -640,14 +662,17 @@ class Sandbox:
 
     def __init__(self, project, rel_file, cwd_mode, fixtures):
         self.root = tempfile.mkdtemp(prefix="42next-py-")
+        src = staged(project)
         if cwd_mode == "temp":
             self.cwd = os.path.join(self.root, "run")
             os.mkdir(self.cwd)
             self.file = os.path.join(self.cwd, os.path.basename(rel_file))
-            shutil.copy(os.path.join(project, rel_file), self.file)
+            one = os.path.join(src, rel_file)
+            shutil.copy(one if os.path.isfile(one) else
+                        os.path.join(project, rel_file), self.file)
         else:
             work = os.path.join(self.root, "project")
-            shutil.copytree(project, work, ignore=IGNORE_COPY)
+            shutil.copytree(src, work, ignore=IGNORE_COPY)
             self.file = os.path.join(work, rel_file)
             self.cwd = work if cwd_mode == "root" else \
                 os.path.dirname(self.file)
@@ -2010,7 +2035,7 @@ def lint_checks(ex, project, quick=False):
     root = tempfile.mkdtemp(prefix="42next-py-lint-")
     try:
         work = os.path.join(root, "project")
-        shutil.copytree(project, work, ignore=IGNORE_COPY)
+        shutil.copytree(staged(project), work, ignore=IGNORE_COPY)
         if want_flake8:
             cmd = tool("flake8")
             if cmd is None:
@@ -2379,6 +2404,7 @@ def main(argv=None):
     # background, while the exercises run
     present = [n for n, ex in enumerate(exercises)
                if os.path.isfile(os.path.join(project, ex["file"]))]
+    stage_root = stage_project(project) if present else None
     pool = ThreadPoolExecutor(
         max_workers=max(1, min(len(present), (os.cpu_count() or 2) // 2)))
     lints = {n: pool.submit(lint, exercises[n]) for n in present}
@@ -2466,6 +2492,9 @@ def main(argv=None):
     finally:
         runner.shutdown(wait=True, cancel_futures=True)
         pool.shutdown(wait=True, cancel_futures=True)
+        if stage_root:
+            _STAGED.pop(project, None)
+            remove_tree(stage_root)
     if ran == 0:
         rep._close()
         print()

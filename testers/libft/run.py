@@ -157,33 +157,37 @@ def source_for(func, names):
     return None
 
 
-def defined_in(func, project, names):
+def c_texts(dirs, names):
+    """{name: text} of the root .c files, read once (from the first of
+    dirs that has them: the copy in /tmp is much faster to read than a
+    project on a Windows disk in WSL)."""
+    out = {}
+    for n in names:
+        if not n.endswith(".c"):
+            continue
+        for d in dirs:
+            try:
+                with open(os.path.join(d, n), encoding="utf-8",
+                          errors="replace") as fh:
+                    out[n] = fh.read()
+                break
+            except OSError:
+                continue
+    return out
+
+
+def defined_in(func, texts):
     """True if a root .c file defines func. The Norm puts the return type
     at the start of the line, so `type<TAB>func(` at column 0 is the
     definition, never a call (calls are indented)."""
     pat = re.compile(r"(?m)^[A-Za-z_][\w \t\*]*\b" + re.escape(func)
                      + r"\s*\([^;]*$")
-    for n in names:
-        if not n.endswith(".c"):
-            continue
-        try:
-            with open(os.path.join(project, n), encoding="utf-8",
-                      errors="replace") as fh:
-                if pat.search(fh.read()):
-                    return True
-        except OSError:
-            pass
-    return False
+    return any(pat.search(t) for t in texts.values())
 
 
-def no_code(path):
+def no_code_text(text):
     """True when a .c file holds only comments, #include lines and blanks
     (the 42 header and nothing else)."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
-    except OSError:
-        return False
     text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
     text = re.sub(r"(?m)^\s*#\s*include\b.*$", "", text)
     return not text.strip()
@@ -294,13 +298,14 @@ def check_files(rep, project, ws_dir):
     rep.check("every .c file is named ft_*.c", not other,
               detail=("not ft_*.c: " + ", ".join(other)) if other else None)
     missing = []
+    texts = c_texts([ws_dir, project], names)
     for f in FUNCS:
         src = source_for(f, names)
-        if defined_in(f, project, names):
+        if defined_in(f, texts):
             continue
         if not src:
             missing.append(f)
-        elif no_code(os.path.join(project, src)):
+        elif src in texts and no_code_text(texts[src]):
             missing.append(f"{f} ({src} is empty)")
     rep.check(f"the {len(FUNCS)} functions are defined in the .c files",
               not missing,
@@ -1035,12 +1040,11 @@ def main():
         core.check_norm(rec, directory)
         return rec
 
-    def makefile():
+    def makefile(mk):
         # its own copy: `make`, the relink and `make re` are checked as
         # they are, while the tests below use a parallel build
         rec = core.Recorder(args.verbose)
-        with core.Workspace(args.project, keep=args.keep,
-                            prefix="42next-libft-mk-") as mk:
+        with mk:
             check_makefile_group(rec, mk.dir, {})
         return rec
 
@@ -1053,7 +1057,10 @@ def main():
         if core.selected(args, "norm"):
             early.append(pool.submit(norm, ws.dir))
         if core.selected(args, "makefile"):
-            early.append(pool.submit(makefile))
+            # copied from the first copy, before anything is built in it
+            mk = core.Workspace(args.project, keep=args.keep,
+                                prefix="42next-libft-mk-", source=ws)
+            early.append(pool.submit(makefile, mk))
         later = core.Recorder(args.verbose)
         if core.selected(args, "functions"):
             check_functions_group(later, ws.dir, state)

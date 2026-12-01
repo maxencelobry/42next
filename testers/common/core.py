@@ -675,15 +675,22 @@ def _copy_error(exc):
 class Workspace:
     """A throwaway copy of the project. Use as a context manager."""
 
-    def __init__(self, project, keep=False, prefix="42next-"):
+    def __init__(self, project, keep=False, prefix="42next-", source=None):
+        """source: an untouched Workspace of the same project to copy
+        instead (a local copy is much faster than a project on a Windows
+        disk in WSL). ws.project stays the real project."""
         self.project = project
         self.keep = keep
         self.root = tempfile.mkdtemp(prefix=prefix)
         self.dir = os.path.join(self.root, "project")
         try:
-            shutil.copytree(project, self.dir, symlinks=True,
-                            ignore=IGNORE_COPY)
-            _detach_links(project, self.dir)
+            if source is not None:
+                # its links already stay inside it (relative)
+                shutil.copytree(source.dir, self.dir, symlinks=True)
+            else:
+                shutil.copytree(project, self.dir, symlinks=True,
+                                ignore=IGNORE_COPY)
+                _detach_links(project, self.dir)
         except (OSError, shutil.Error) as exc:
             shutil.rmtree(self.root, ignore_errors=True)
             print(red(f"cannot copy the project to a temporary folder: "
@@ -1188,6 +1195,41 @@ def check_makefile(rep, ws_dir, name, rules=("$(NAME)", "all", "clean",
                   "missing: " + ", ".join(f for f in CFLAGS
                                           if f not in text))
 
+    # `make re` runs in ws_dir at the same time as make / relink / clean /
+    # fclean in a copy of it: one full build less to wait for, and ws_dir
+    # ends built by `make re`, as when the steps ran one after the other
+    with_bonus = bonus and "bonus" in targets
+    steps = os.path.join(os.path.dirname(ws_dir), "make-steps")
+    try:
+        shutil.rmtree(steps, ignore_errors=True)
+        shutil.copytree(ws_dir, steps, symlinks=True)
+    except (OSError, shutil.Error):
+        steps = None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        re_job = pool.submit(_make_re, ws_dir, with_bonus) if steps else None
+        ok = _make_steps(rep, steps or ws_dir, name, with_bonus)
+        res = re_job.result() if re_job else _make_re(ws_dir, with_bonus)
+    if steps:
+        shutil.rmtree(steps, ignore_errors=True)
+    if not ok:
+        return ok is None       # None: built with clang only
+    ok = res.rc == 0 and os.path.exists(os.path.join(ws_dir, name))
+    rep.check("make re rebuilds", ok,
+              detail=None if ok else
+              short_errors(output(res)))
+    return ok
+
+
+def _make_re(ws_dir, with_bonus):
+    res = run(["make", "re"], cwd=ws_dir, timeout=300)
+    if with_bonus:
+        run(["make", "bonus"], cwd=ws_dir, timeout=300)
+    return res
+
+
+def _make_steps(rep, ws_dir, name, with_bonus):
+    """make, no relink, (make bonus), make clean, make fclean. True when
+    `make` built name, False when not, None when only clang builds it."""
     res = run(["make"], cwd=ws_dir, timeout=300)
     built = os.path.exists(os.path.join(ws_dir, name))
     if res.rc != 0 and _builds_with_clang(ws_dir, name):
@@ -1197,7 +1239,7 @@ def check_makefile(rep, ws_dir, name, rules=("$(NAME)", "all", "clean",
                  short_errors(output(res)))
         rep.skip("no relink (second make does nothing)",
                  "built with CC=clang only")
-        return True
+        return None
     if not rep.check(f"make builds {name}", res.rc == 0 and built,
                      detail=None if res.rc == 0 and built else
                      (f"make exited 0 but {name} was not created"
@@ -1216,7 +1258,7 @@ def check_makefile(rep, ws_dir, name, rules=("$(NAME)", "all", "clean",
               "rebuilt on second make: " + ", ".join(touched[:8])
               + (f"\nmake said:\n{said}" if out2 else ""))
 
-    if bonus and "bonus" in targets:
+    if with_bonus:
         res_b = run(["make", "bonus"], cwd=ws_dir, timeout=300)
         rep.check("make bonus", res_b.rc == 0,
                   detail=short_errors(output(res_b)) if res_b.rc else None)
@@ -1239,15 +1281,7 @@ def check_makefile(rep, ws_dir, name, rules=("$(NAME)", "all", "clean",
     res = run(["make", "fclean"], cwd=ws_dir, timeout=120)
     rep.check(f"make fclean removes {name}",
               res.rc == 0 and not os.path.exists(os.path.join(ws_dir, name)))
-
-    res = run(["make", "re"], cwd=ws_dir, timeout=300)
-    ok = res.rc == 0 and os.path.exists(os.path.join(ws_dir, name))
-    rep.check("make re rebuilds", ok,
-              detail=None if ok else
-              short_errors(output(res)))
-    if bonus and "bonus" in targets:
-        run(["make", "bonus"], cwd=ws_dir, timeout=300)
-    return ok
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -1400,7 +1434,18 @@ GARBAGE = re.compile(r"(\.o|\.a|\.d|\.out|\.gch|\.swp|\.dSYM|~)$|"
 
 def check_repo(rep, project, binaries=()):
     """Files that should not be pushed. Uses git ls-files when possible."""
-    res = run(["git", "ls-files"], cwd=project, timeout=30)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # the git state is read meanwhile (each git command is slow on a
+        # Windows disk in WSL); reported after, as before
+        state = Recorder(getattr(rep, "verbose", False))
+        job = pool.submit(check_git_state, state, project)
+        res = run(["git", "ls-files"], cwd=project, timeout=30)
+        _check_repo_files(rep, project, binaries, res)
+        job.result()
+    state.replay(rep)
+
+
+def _check_repo_files(rep, project, binaries, res):
     if res.rc == 0 and res.out.strip():
         files = res.out.decode().split("\n")
         source = "tracked by git"
@@ -1418,7 +1463,6 @@ def check_repo(rep, project, binaries=()):
               detail=("remove: " + ", ".join(bad[:12])
                       + (f" (+{len(bad) - 12})" if len(bad) > 12 else ""))
               if bad else None)
-    check_git_state(rep, project)
 
 
 SOURCE_EXT = (".c", ".h", ".py", ".md", ".sh", ".json", ".txt")
@@ -1439,19 +1483,22 @@ def _git_lines(args, project):
 
 def check_git_state(rep, project):
     """WARN when sources are not committed: only what is pushed is graded."""
-    inside = _git_lines(["rev-parse", "--is-inside-work-tree"], project)
+    # the 4 commands at the same time: git is slow on a Windows disk in WSL
+    cmds = [["rev-parse", "--is-inside-work-tree"],
+            ["ls-files", "--others", "--exclude-standard"],
+            ["status", "--porcelain", "--untracked-files=no", "--", "."],
+            ["rev-parse", "--show-toplevel"]]
+    with ThreadPoolExecutor(max_workers=len(cmds)) as pool:
+        inside, others, status, top = pool.map(
+            lambda a: _git_lines(a, project), cmds)
     if inside != ["true"]:
         return
-    others = _git_lines(["ls-files", "--others", "--exclude-standard"],
-                        project) or []
-    new = [f for f in others if f.endswith(SOURCE_EXT)
+    new = [f for f in others or [] if f.endswith(SOURCE_EXT)
            or os.path.basename(f) == "Makefile"]
     if new:
         rep.warn(f"not in git: {_cap(new)} "
                  "(git add them: only what is pushed is graded)")
-    status = _git_lines(["status", "--porcelain", "--untracked-files=no",
-                         "--", "."], project) or []
-    top = _git_lines(["rev-parse", "--show-toplevel"], project)
+    status = status or []
     changed = []
     for line in status:
         path = line[3:].split(" -> ")[-1].strip('"')

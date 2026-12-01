@@ -1132,6 +1132,7 @@ class Ctx:
                 if re.search(r"""["']seed["']""", text, re.I):
                     self.seed_key = "SEED"
                     break
+        self.src = None         # untouched local copy (set by main)
         self.cache = {}         # (name, config) -> Future of an Outcome
         self.lock = threading.Lock()
         # programs generating at the same time (all groups together): no
@@ -1259,8 +1260,20 @@ def run_valid(ctx, case, label=None, small=False):
 # groups: files, makefile, lint, readme, repo
 # --------------------------------------------------------------------------
 
+_GIT_FILES: dict = {}
+_GIT_LOCK = threading.Lock()
+
+
 def git_files(project):
-    """Files tracked by git (set), or None when not a git work tree."""
+    """Files tracked by git (set), or None when not a git work tree. Asked
+    once: git is slow on a Windows disk in WSL, and 3 groups need it."""
+    with _GIT_LOCK:
+        if project not in _GIT_FILES:
+            _GIT_FILES[project] = _git_files(project)
+        return _GIT_FILES[project]
+
+
+def _git_files(project):
     inside = core.run(["git", "rev-parse", "--is-inside-work-tree"],
                       cwd=project, timeout=30)
     if inside.rc != 0 or inside.out.strip() != b"true":
@@ -1350,7 +1363,8 @@ def group_makefile(ctx):
     if not core.have("make"):
         rep.skip("makefile", "make not installed")
         return
-    with core.Workspace(ctx.project, prefix="42next-amz-mk-") as ws:
+    with core.Workspace(ctx.project, prefix="42next-amz-mk-",
+                        source=ctx.src) as ws:
         text = core.makefile_text(ws.dir)
         if not ko(rep, "Makefile present", text is not None, "makefile"):
             return
@@ -2561,16 +2575,37 @@ class Venv:
         self.ctx = ctx
         self.dir = ctx.ws.tmp("venv")
         self.python = None
+        self.pip: list = []
         self.how = None
         self.error = None
         self.pkg = pkg_path
 
-    def create(self):
-        res = core.run([sys.executable, "-m", "venv", "--system-site-packages",
-                        self.dir], timeout=180, env=child_env())
+    def _python(self):
         py = os.path.join(self.dir, "bin", "python")
         if not os.path.isfile(py):
             py = os.path.join(self.dir, "Scripts", "python.exe")
+        return py
+
+    def create(self):
+        # fast: a venv without pip (0.1s instead of 3s) filled by the pip
+        # of this python (pip install --python, pip 22.3 and later)
+        ver = core.run([sys.executable, "-m", "pip", "--version"],
+                       timeout=60, env=child_env())
+        m = re.match(rb"pip (\d+)\.(\d+)", ver.out)
+        if ver.rc == 0 and m and (int(m.group(1)), int(m.group(2))) >= \
+                (22, 3):
+            res = core.run([sys.executable, "-m", "venv",
+                            "--system-site-packages", "--without-pip",
+                            self.dir], timeout=180, env=child_env())
+            if res.rc == 0 and os.path.isfile(self._python()):
+                self.python = self._python()
+                self.pip = [sys.executable, "-m", "pip", "--python",
+                            self.python]
+                return True
+            shutil.rmtree(self.dir, ignore_errors=True)
+        res = core.run([sys.executable, "-m", "venv", "--system-site-packages",
+                        self.dir], timeout=180, env=child_env())
+        py = self._python()
         if res.rc != 0 or not os.path.isfile(py):
             self.error = tail(core.output(res), 3)
             return False
@@ -2581,11 +2616,12 @@ class Venv:
                          "missing)"
             return False
         self.python = py
+        self.pip = [py, "-m", "pip"]
         return True
 
     def install(self):
-        cmd = [self.python, "-m", "pip", "install", "--no-index", "--no-deps",
-               "--no-build-isolation", "--no-cache-dir", self.pkg]
+        cmd = self.pip + ["install", "--no-index", "--no-deps",
+                          "--no-build-isolation", "--no-cache-dir", self.pkg]
         res = core.run(cmd, cwd=self.ctx.ws.tmp(""), timeout=300,
                        env=child_env())
         return res.rc == 0, core.output(res)
@@ -2815,7 +2851,8 @@ def group_build(ctx):
     if core.run([sys.executable, "-m", "pip", "--version"], timeout=60).rc:
         rep.skip("build", "pip not installed")
         return
-    with core.Workspace(ctx.project, prefix="42next-amz-build-") as ws:
+    with core.Workspace(ctx.project, prefix="42next-amz-build-",
+                        source=ctx.src) as ws:
         outdir = ws.tmp("wheels")
         src = ws.path(rel) if rel != "." else ws.dir
         cmd = [sys.executable, "-m", "pip", "wheel", "--no-deps",
@@ -2879,8 +2916,13 @@ def main():
                      "inside a temporary copy", verbose=args.verbose)
     rep = core.Report(verbose=args.verbose)
     with core.Workspace(args.project, keep=args.keep,
-                        prefix="42next-amz-") as ws:
+                        prefix="42next-amz-") as ws, \
+            core.Workspace(args.project, prefix="42next-amz-src-",
+                           source=ws) as src:
         ctx = Ctx(args, rep, ws)
+        # an untouched local copy: the makefile and build groups copy it
+        # (ws.dir gets the output files of the runs)
+        ctx.src = src
         run_groups(ctx, [(g, f) for g, f in ORDER if core.selected(args, g)])
     return rep.finish()
 

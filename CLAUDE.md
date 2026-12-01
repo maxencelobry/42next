@@ -44,6 +44,7 @@ The owner wants the tool as fast as possible, with the same results. How the tes
 - valgrind runs first without `--track-origins` (`core.valgrind(..., origins=False)`), again with it only when the run is not clean.
 - The makefile checks (make, relink, make re) run in their own copy; the tests use `make -j` (plain `make` when that fails).
 - Caches between runs, in `~/.cache/42next-*`: compiled test objects (`core.compile_objects`), mypy (`core.mypy_cache`), the list of parts (CLI).
+- The owner's projects are on a Windows disk read through WSL (`/mnt/c`), where every file read and git command is slow: read the files from the workspace copy, not from the project; make a second copy from the first (`core.Workspace(..., source=ws)`); run git once (or several git commands at the same time).
 - Ctrl-C must still stop at once: a flag that keeps new programs from starting (A-Maze-ing kills its pty programs, they are in their own session).
 
 ## Checks before a commit

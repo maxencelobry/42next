@@ -35,9 +35,20 @@ python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick] [--verbose] [-
 - Env from the menu: `NEXT42_FAILED=path` makes `Report.finish()` write the failed group ids (one per line, `*` if a failed section has no group id). Map a section to its group with `rep.section(name, gid=...)` or `rep.alias`. `NEXT42_PROJECT_LABEL` replaces the path in `core.header()` (last-commit runs).
 - Python projects: `testers/py/run_tests.py` plus one JSON spec per subject in `testers/py/specs/`.
 
+## Speed (2026-12-01)
+
+The owner wants the tool as fast as possible, with the same results. How the testers do it, keep it that way:
+
+- Groups run at the same time, in threads, each with a `core.Recorder` instead of the Report; the main thread replays them in the usual order. A group run in a thread never calls `print` (use `rep.echo`) nor touches the Report's counters (use `rep.silent_ko`).
+- The student's programs wait for a slot (a semaphore of one per CPU), so a run gets the time it would get alone and the timeouts mean the same. Re-check "the group already stopped" (timeouts) once the slot is free.
+- valgrind runs first without `--track-origins` (`core.valgrind(..., origins=False)`), again with it only when the run is not clean.
+- The makefile checks (make, relink, make re) run in their own copy; the tests use `make -j` (plain `make` when that fails).
+- Caches between runs, in `~/.cache/42next-*`: compiled test objects (`core.compile_objects`), mypy (`core.mypy_cache`), the list of parts (CLI).
+- Ctrl-C must still stop at once: a flag that keeps new programs from starting (A-Maze-ing kills its pty programs, they are in their own session).
+
 ## Checks before a commit
 
-`flake8 testers dev`, `mypy --cache-dir /tmp/x --ignore-missing-imports <file>` on each run.py, `node --check bin/42next.js`, `bash -n` on the shell scripts. Then the battery, in WSL or Linux (about 10 min):
+`flake8 testers dev`, `mypy --cache-dir /tmp/x --ignore-missing-imports <file>` on each run.py, `node --check bin/42next.js`, `bash -n` on the shell scripts. Then the battery, in WSL or Linux (about 3 min, 2 of them for the "gnl hang everywhere" case):
 
 ```
 python3 -I dev/battery.py ~/42mlobry ~/Desktop/42

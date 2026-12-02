@@ -2922,8 +2922,14 @@ def group_live(rep, proj):
         return
     res = docker(["ps", "-a", "-q", "--no-trunc"])
     if res.rc != 0:
-        rep.skip("running stack", "docker ps failed: "
-                 + core.output(res).strip()[:120])
+        text = core.output(res).strip()
+        if "permission denied" in text.lower():
+            # usual on the Inception VM: the user is not in the docker group
+            rep.skip("running stack", "no access to docker: add yourself "
+                     "to the docker group (sudo usermod -aG docker $USER, "
+                     "then log in again) or run 42next with sudo")
+        else:
+            rep.skip("running stack", "docker ps failed: " + text[:120])
         return
     ids = res.out.decode().split()
     infos = []
@@ -2945,6 +2951,15 @@ def group_live(rep, proj):
         return
     rep.info(f"{len(running)} container(s) running: "
              + ", ".join(sorted(running)))
+    if core.have("systemd-detect-virt"):
+        virt = core.run(["systemd-detect-virt"], timeout=10)
+        kind = virt.out.decode("utf-8", "replace").strip()
+        if virt.rc == 0 and kind and kind not in ("none", "wsl"):
+            rep.info(f"inside a virtual machine ({kind}), as the subject "
+                     "asks")
+        elif kind in ("none", "wsl"):
+            rep.info("not a virtual machine: the subject asks for the "
+                     "project to be done on one (checked at the defense)")
     for svc in proj.services:
         ko(rep, f"{svc.name}: container running", svc.name in running,
            "dedicated", got=None if svc.name in running else

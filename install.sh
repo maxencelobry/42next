@@ -8,6 +8,29 @@ dir="$HOME/.local/share/42next"
 old="$HOME/42next"
 bin="$HOME/.local/bin"
 
+# Inside the Born2beRoot VM (a Debian / Rocky server with two signs of the
+# subject's setup): nothing needs installing on the server you defend, the
+# server checks are one script run as root.
+b2br_vm() {
+	grep -qsE '^ID="?(debian|rocky)"?$' /etc/os-release || return 1
+	grep -qsi microsoft /proc/version && return 1
+	n=0
+	grep -qsE '^[[:space:]]*Port[[:space:]]+4242([[:space:]]|$)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* && n=$((n + 1))
+	grep -qsE '^[[:space:]]*PASS_MAX_DAYS[[:space:]]+30([[:space:]]|$)' /etc/login.defs && n=$((n + 1))
+	[ -d /var/log/sudo ] && n=$((n + 1))
+	[ "$n" -ge 2 ]
+}
+if ! command -v node >/dev/null && b2br_vm; then
+	raw="https://raw.githubusercontent.com/maxencelobry/42next/main/testers/born2beroot/check.sh"
+	echo "This is your Born2beRoot VM: nothing to install here. Run the server checks"
+	echo "(as root; they read the configuration and change nothing):"
+	echo
+	echo "  curl -fsSL $raw -o /tmp/check.sh && sudo bash /tmp/check.sh"
+	echo
+	echo "With node installed (sudo apt install nodejs), 42next itself runs them too."
+	exit 0
+fi
+
 command -v git >/dev/null || { echo "git is required"; exit 1; }
 command -v node >/dev/null || { echo "node 18+ is required: https://nodejs.org/en/download"; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is required: https://www.python.org/downloads/"; exit 1; }

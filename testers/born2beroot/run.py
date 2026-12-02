@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""42next - Born2beRoot tester (host side, subject v1.3).
+"""42next - Born2beRoot tester (subject v1.3).
 
     python3 -B run.py --project DIR [--only signature,repo,readme,script]
                       [--vm PATH] [--no-hash] [--login LOGIN] [--host HOST]
 
-The VM itself is checked by check.sh, which runs inside the VM
-(the `script` group prints how to send and launch it).
+On the host: signature.txt, the repository, the README; the `script` group
+prints how to send check.sh into the VM and launch it there.
+
+Inside the VM (42next run on the Born2beRoot server itself, recognised by
+its Debian / Rocky system with SSH on port 4242, PASS_MAX_DAYS 30 or
+/var/log/sudo): the `script` group runs check.sh as root right away
+(sudo asks your password) and every check of the server is done here.
 
   --vm PATH    folder (or disk file) holding the VM disk. Default:
                ~/VirtualBox VMs and the UTM folder on macOS.
@@ -14,9 +19,11 @@ The VM itself is checked by check.sh, which runs inside the VM
   --host       VM address for ssh / scp (default: localhost, NAT port forward).
 """
 
+import glob
 import hashlib
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -28,7 +35,7 @@ GROUPS = [
     ("signature", "signature.txt + sha1 of the VM disk"),
     ("repo", "repository content (no VM disk pushed)"),
     ("readme", "README.md requirements"),
-    ("script", "check.sh: how to run it inside the VM"),
+    ("script", "check.sh: the server checks (run here inside the VM)"),
 ]
 
 DISK_EXT = (".vdi", ".qcow2", ".vmdk")
@@ -56,6 +63,42 @@ def extra_opts(extra):
             opts[name] = val
         i += 1
     return opts
+
+
+def read_file(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def vm_signs():
+    """What makes this machine look like a Born2beRoot server (empty when
+    it is not a Debian / Rocky Linux, or when it is WSL)."""
+    if not sys.platform.startswith("linux"):
+        return []
+    if "microsoft" in read_file("/proc/version").lower():
+        return []
+    osr = read_file("/etc/os-release")
+    if not re.search(r'^ID="?(debian|rocky)"?\s*$', osr, re.M):
+        return []
+    signs = []
+    sshd = read_file("/etc/ssh/sshd_config") + "".join(
+        read_file(f) for f in sorted(glob.glob("/etc/ssh/sshd_config.d/*")))
+    if re.search(r"^\s*Port\s+4242\b", sshd, re.M | re.I):
+        signs.append("SSH on port 4242")
+    if re.search(r"^\s*PASS_MAX_DAYS\s+30\b",
+                 read_file("/etc/login.defs"), re.M):
+        signs.append("PASS_MAX_DAYS 30")
+    if os.path.isdir("/var/log/sudo"):
+        signs.append("/var/log/sudo")
+    return signs
+
+
+def inside_vm():
+    """Two signs of the subject's setup on a Debian / Rocky server."""
+    return len(vm_signs()) >= 2
 
 
 def human(size):
@@ -288,6 +331,9 @@ def group_script(rep, opts):
     if not rep.check("check.sh present", os.path.isfile(CHECK_SH),
                      got=CHECK_SH):
         return
+    if inside_vm():
+        run_inside(rep, opts)
+        return
     if core.have("bash"):
         res = core.run(["bash", "-n", CHECK_SH], timeout=20)
         rep.check("check.sh syntax", res.rc == 0,
@@ -313,8 +359,57 @@ def group_script(rep, opts):
   Booting the VM changes its disk sha1: sign a copy of the disk first.""")
 
 
+RESULT_RE = re.compile(r"RESULT (\d+) OK, (\d+) KO, (\d+) WARN")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def run_inside(rep, opts):
+    """This machine is the VM: run check.sh as root, show its output as it
+    comes, count its result in ours."""
+    login = (opts["login"] or os.environ.get("SUDO_USER")
+             or os.environ.get("USER") or "")
+    argv = ["bash", CHECK_SH] + ([login] if login else [])
+    if os.geteuid() != 0:
+        if not core.have("sudo"):
+            rep.skip("the server checks", "not root and no sudo: run "
+                     f"su -c 'bash {CHECK_SH}' as root")
+            return
+        # sudo resets the environment: env carries the color choice
+        argv = ["sudo", "env"] + (["NEXT42_COLOR=1"] if core.USE_COLOR
+                                  else ["NO_COLOR=1"]) + argv
+        print(core.dim("  inside the Born2beRoot VM ("
+                       + ", ".join(vm_signs()) + "): check.sh runs as root,"
+                       " sudo may ask your password"))
+    elif core.USE_COLOR:
+        argv = ["env", "NEXT42_COLOR=1"] + argv
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+    except OSError as exc:
+        rep.skip("the server checks", f"cannot run check.sh: {exc}")
+        return
+    result = None
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.decode("utf-8", "replace")
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        m = RESULT_RE.search(ANSI_RE.sub("", line))
+        if m:
+            result = tuple(int(x) for x in m.groups())
+    rc = proc.wait()
+    print()
+    if result is None:
+        rep.check("check.sh ran as root", False,
+                  got=f"exit code {rc}, no RESULT line (sudo refused?)")
+        return
+    n_ok, n_ko, n_warn = result
+    rep.check(f"the server: {n_ok} OK, {n_warn} WARN (check.sh)",
+              n_ko == 0, got=f"{n_ko} KO (listed above)" if n_ko else None)
+
+
 def main():
-    args = core.parse_args("Born2beRoot tester (host side)", GROUPS)
+    args = core.parse_args("Born2beRoot tester", GROUPS)
     opts = extra_opts(args.extra)
     rep = core.Report(verbose=args.verbose)
     rep.alias.update({"repository": "repo", "README.md": "readme",
@@ -323,11 +418,16 @@ def main():
         print(core.red(f"project directory not found: {args.project}"))
         return 2
     core.header("Born2beRoot", args.project, subject="1.3")
-    if core.selected(args, "signature"):
+    # inside the VM, with no repository here: only the server is checked
+    vm_only = inside_vm() and read_signature(args.project) is None
+    if vm_only:
+        print(core.dim("  inside the VM: signature.txt, the repository and "
+                       "the README are checked on your computer"))
+    if core.selected(args, "signature") and not vm_only:
         group_signature(rep, args.project, opts)
-    if core.selected(args, "repo"):
+    if core.selected(args, "repo") and not vm_only:
         group_repo(rep, args.project)
-    if core.selected(args, "readme"):
+    if core.selected(args, "readme") and not vm_only:
         group_readme(rep, args.project)
     if core.selected(args, "script"):
         group_script(rep, opts)

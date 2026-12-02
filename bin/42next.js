@@ -142,6 +142,17 @@ const tooBig = (d) => HOME_UP.has(d) || path.dirname(d) === d
   || /^[a-z]:[\\/](Users([\\/][^\\/]+)?)?[\\/]?$/i.test(d)
   || /^\/Users(\/[^/]+)?\/?$/.test(d);
 
+// 42next run inside the Born2beRoot VM itself: a Debian / Rocky server with
+// two signs of the subject's setup (SSH on 4242, PASS_MAX_DAYS 30,
+// /var/log/sudo). The tester then runs check.sh there as root.
+function isB2brVm() {
+  if (process.platform !== 'linux' || /microsoft/i.test(read('/proc/version'))) return false;
+  if (!/^ID="?(debian|rocky)"?\s*$/m.test(read('/etc/os-release'))) return false;
+  const sshd = read('/etc/ssh/sshd_config') + ls('/etc/ssh/sshd_config.d').map((n) => read(path.join('/etc/ssh/sshd_config.d', n))).join('\n');
+  const signs = [/^\s*Port\s+4242\b/im.test(sshd), /^\s*PASS_MAX_DAYS\s+30\b/m.test(read('/etc/login.defs')), isDir('/var/log/sudo')];
+  return signs.filter(Boolean).length >= 2;
+}
+
 // Look around `start`: itself, its parents (when run from ex3/ or src/), its
 // children and grandchildren (when run from ~/doc/cc/libft with the repo inside).
 function detect(start) {
@@ -188,6 +199,7 @@ function detect(start) {
     const ex = f.spec.exercises.find((e) => e.file.split('/')[0] === rel);
     if (ex) f.current = ex.id;
   }
+  if (!list.length && isB2brVm()) list.push({ ...C_PROJECTS.find((c) => c.id === 'born2beroot'), dir: start, s: 50, kind: 'c' });
   return list;
 }
 

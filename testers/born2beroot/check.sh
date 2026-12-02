@@ -34,7 +34,8 @@ SUDO_LOGDIR=/var/log/sudo/
 SECURE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
 CRON_EVERY=10
 
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+# NEXT42_COLOR: 42next reads the output through a pipe but shows it on a terminal
+if { [ -t 1 ] || [ -n "${NEXT42_COLOR:-}" ]; } && [ -z "${NO_COLOR:-}" ]; then
 	C_G=$'\033[38;5;78m'; C_R=$'\033[38;5;203m'; C_Y=$'\033[38;5;220m'; C_C=$'\033[38;5;75m'
 	C_D=$'\033[38;5;67m'; C_B=$'\033[1m'; C_Z=$'\033[0m'
 else

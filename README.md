@@ -111,7 +111,7 @@ test and keeps the menu. The last run is at the top of the menu.
 | ft_printf | every conversion vs the real `printf`, bytes and return value, flags as warnings |
 | get_next_line | `BUFFER_SIZE` 1 to 10000000, stdin, invalid fd, read errors, leaks, several fds as warnings |
 | push_swap | errors, 2 to 5 numbers vs the fewest moves, 100 / 500 benchmarks, `--bench` |
-| Born2beRoot | `signature.txt`, and `check.sh` to run inside the VM |
+| Born2beRoot | `signature.txt` and the VM disk sha1 on your computer; inside the VM, every server check (partitions, SSH, UFW, sudo, password policy, cron, monitoring.sh) |
 | NetPractice | the 10 exports of "Get my config" at the root, every IP, mask and route, the README |
 | Inception | docker-compose.yml, Dockerfiles, nginx TLS, restart, network, volumes, secrets, the docs, and the running stack when docker is up |
 | Python | output line by line, authorized functions, type hints, flake8, mypy |
@@ -120,7 +120,17 @@ test and keeps the menu. The last run is at the top of the menu.
 | Fly-in | 24 bad maps, every turn replayed (moves, blocked and restricted zones, zone and connection capacity, all drones delivered), fewest turns, 120 drones, the benchmark targets of your map files |
 
 For the live Inception checks, start your stack with `make` first: 42next
-only reads the running containers, it never starts or stops them.
+only reads the running containers, it never starts or stops them. Run it on
+the Inception VM itself to check the domain in `/etc/hosts` and the volumes
+in `/home/<login>/data` too.
+
+Inside the Born2beRoot VM, `42next` (any folder) runs the server checks as
+root: sudo asks your password, nothing is changed. The VM has no node? Then
+the install command prints the one line to run instead:
+
+```
+curl -fsSL https://raw.githubusercontent.com/maxencelobry/42next/main/testers/born2beroot/check.sh -o /tmp/check.sh && sudo bash /tmp/check.sh
+```
 
 Python covers Growing Code, Code Cultivation, Garden Guardian, Data Quest,
 Data Archivist, Code Nexus, The Codex, DataDeck, FuncMage, The Matrix and

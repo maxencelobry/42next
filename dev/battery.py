@@ -48,7 +48,9 @@ C = {"ft_libft": "libft", "ft_printf": "printf", "ft_gnl": "gnl",
      "netpractice": "netpractice"}
 # testers with no sample project: smoke cases only (netpractice has one,
 # its smoke cases stay)
-SMOKE = ["born2beroot", "netpractice", "inception", "pacman", "flyin"]
+SMOKE = ["born2beroot", "netpractice", "inception", "pacman", "flyin",
+         "codexion", "answer_protocol", "agent_smith", "transcendence",
+         "rag", "call_me_maybe"]
 TELEPORT = """import sys
 
 if __name__ == "__main__":
@@ -62,6 +64,158 @@ if __name__ == "__main__":
                 end = value.split()[0]
     print(" ".join(f"D{i}-{end}" for i in range(1, nb + 1)))
 """
+
+
+CODEXION_FAKE = r"""#include <stdio.h>
+
+int	main(int ac, char **av)
+{
+    (void)av;
+    if (ac != 9)
+        return (1);
+    printf("0 1 has taken a dongle\n0 1 has taken a dongle\n"
+        "0 1 is compiling\n");
+    printf("0 2 has taken a dongle\n0 2 has taken a dongle\n"
+        "0 2 is compiling\n");
+    printf("100 1 is debugging\n100 2 is debugging\n");
+    return (0);
+}
+"""
+CODEXION_MAKEFILE = ("NAME = codexion\n\nall: $(NAME)\n\n$(NAME): main.c\n"
+                     "\tcc -Wall -Wextra -Werror main.c -o $(NAME)\n\n"
+                     "clean:\n\nfclean: clean\n\trm -f $(NAME)\n\n"
+                     "re: fclean all\n")
+FAKE_TAP = """import socket, sys, threading
+
+def serve(c):
+    c.sendall(b"OK hello proto=1\\n")
+    buf = b""
+    while True:
+        data = c.recv(4096)
+        if not data:
+            return
+        buf += data
+        while b"\\n" in buf:
+            _, _, buf = buf.partition(b"\\n")
+            c.sendall(b"OK\\n")
+
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(8)
+while True:
+    threading.Thread(target=serve, args=(s.accept()[0],), daemon=True).start()
+"""
+SMITH_PYPROJECT = """[project]
+name = "box"
+requires-python = ">=3.10"
+
+[project.scripts]
+sandbox = "box:main"
+"""
+SMITH_BOX = """import json
+import resource
+import signal
+import sys
+
+
+def main():
+    cfg = json.load(open(sys.argv[1])) if len(sys.argv) > 1 else {}
+    mb = cfg.get("max_memory_mb", 512)
+    resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
+
+    def stop(*_):
+        raise TimeoutError("timed out")
+    signal.signal(signal.SIGALRM, stop)
+    for block in sys.stdin.read().split("\\n\\n"):
+        if block.strip():
+            signal.alarm(cfg.get("max_execution_time_seconds", 30))
+            try:
+                exec(block, {"final_answer": print})
+            except Exception as exc:
+                print(type(exc).__name__, exc)
+            finally:
+                signal.alarm(0)
+    return 0
+"""
+
+
+RAG_FAKE = '''import json
+import os
+import sys
+
+
+def opt(name, default=None):
+    a = sys.argv
+    return a[a.index(name) + 1] if name in a[:-1] else default
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "index":
+        print("Ingestion complete!")
+    elif cmd == "search_dataset":
+        with open(opt("--dataset_path")) as fh:
+            qs = json.load(fh)["rag_questions"]
+        src = {"file_path": "README.md", "first_character_index": 0,
+               "last_character_index": 999999}
+        res = [{"question_id": q["question_id"], "question": q["question"],
+                "retrieved_sources": [src]} for q in qs]
+        out = opt("--save_directory")
+        os.makedirs(out, exist_ok=True)
+        name = os.path.basename(opt("--dataset_path"))
+        with open(os.path.join(out, name), "w") as fh:
+            json.dump({"search_results": res, "k": int(opt("--k", "10"))},
+                      fh)
+'''
+
+
+CMM_NO_MODEL = '''import argparse
+import json
+import os
+
+p = argparse.ArgumentParser()
+p.add_argument("--functions_definition",
+               default="data/input/functions_definition.json")
+p.add_argument("--input", default="data/input/function_calling_tests.json")
+p.add_argument("--output",
+               default="data/output/function_calling_results.json")
+a = p.parse_args()
+with open(a.functions_definition) as fh:
+    funcs = json.load(fh)
+with open(a.input) as fh:
+    tests = json.load(fh)
+out = []
+for t in tests:
+    f = funcs[0]
+    out.append({"prompt": t["prompt"], "name": f["name"],
+                "parameters": {k: 0 for k in f["parameters"]}})
+os.makedirs(os.path.dirname(a.output) or ".", exist_ok=True)
+with open(a.output, "w") as fh:
+    json.dump(out, fh)
+'''
+
+
+def codexion_fake(d):
+    os.makedirs(d + "/coders")
+    write(d + "/coders/main.c", CODEXION_FAKE)
+    write(d + "/coders/Makefile", CODEXION_MAKEFILE)
+
+
+def smith_fake(d):
+    write(d + "/pyproject.toml", SMITH_PYPROJECT)
+    write(d + "/box.py", SMITH_BOX)
+
+
+def transcendence_fake(d):
+    write(d + "/README.md",
+          "## Modules\n\n| Module | Type |\n|---|---|\n"
+          "| Web-based game | Major |\n| Remote players | Major |\n"
+          "| Use an ORM | Major |\n| Tournament system | Minor |\n\n"
+          "Total: 8 points\n")
+    write(d + "/docker-compose.yml",
+          "services:\n  db:\n    image: postgres:16\n"
+          "    environment:\n      POSTGRES_PASSWORD: hunter2pass\n")
 
 
 # ---------------------------------------------------------------- mutations
@@ -324,6 +478,43 @@ def cases():
              # "defines" shows when pydantic is missing; with it, the
              # behaviour tests fail instead
              want=[r"KO +(defines SpaceStation|SpaceStation)"], rc=1))
+
+    # ------------------------------------------------------------ 2026-12-02 b
+    # testers with no sample project: fake programs they must flag
+    add(Case("codexion neighbours compiling together are KO", "", "codexion",
+             ["--only", "sim,burnout"], mutate=codexion_fake,
+             want=[r"share a dongle and compile at the same time",
+                   r"KO +1 coder, one dongle"]))
+    add(Case("answer_protocol a server that says OK to everything", "",
+             "answer_protocol", ["--only", "errors"],
+             mutate=lambda d: (write(d + "/fake.py", FAKE_TAP),
+                               write(d + "/Makefile",
+                                     "PORT ?= 4242\nrun-server:\n"
+                                     "\tpython3 fake.py $(PORT)\n")),
+             want=[r"KO +unknown command XYZZY: an error reply",
+                   r"KO +MOVE without a direction: an error reply"]))
+    add(Case("agent_smith a sandbox that runs everything", "", "agent_smith",
+             ["--only", "sandbox"], mutate=smith_fake,
+             want=[r"KO\s+import os: blocked",
+                   r"KO\s+a connection to 127\.0\.0\.1: blocked"]))
+    add(Case("rag ranges outside the file and no recall are KO", "", "rag",
+             ["--only", "dataset"],
+             mutate=lambda d: write(d + "/rag.py", RAG_FAKE),
+             want=[r"KO +docs: character range inside the file",
+                   r"KO +docs recall@5 0\.00"]))
+    add(Case("call_me_maybe no model, tracebacks, wrong types are KO", "",
+             "call_me_maybe", ["--only", "errors,output,choice"],
+             mutate=lambda d: (os.makedirs(d + "/src", exist_ok=True),
+                               write(d + "/src/__init__.py", ""),
+                               write(d + "/src/__main__.py", CMM_NO_MODEL)),
+             want=[r"KO +--input: no such file: no crash",
+                   r"KO +other function set: argument types match",
+                   r"KO +the program calls the model"]))
+    add(Case("transcendence 8 points and a compose password", "",
+             "transcendence", ["--only", "modules,credentials"],
+             mutate=transcendence_fake,
+             want=[r"KO +14 points of modules",
+                   r"KO +no credential written in the compose file"]))
 
     # ------------------------------------------------------------ 2026-12-02
     # no Fly-in sample project yet: a fake program that puts every drone

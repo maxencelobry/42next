@@ -125,6 +125,65 @@ const C_PROJECTS = [
       return py.some((n) => /nb_drones/.test(read(path.join(d, n))) && /start_hub/.test(read(path.join(d, n)))) ? 55 : 0;
     },
   },
+  {
+    // names imposed by the subject: mcp_tools_*.py at the root, python -m agent_mbpp / agent_swebench
+    id: 'agent_smith', name: 'Agent Smith', group: 'Python', tester: 'agent_smith/run.py',
+    score: (d) => {
+      const n = ['mcp_tools_mbpp.py', 'mcp_tools_swebench.py'].filter((f) => exists(d, f)).length
+        + ['agent_mbpp', 'agent_swebench'].filter((m) => exists(d, m) || exists(d, m + '.py') || exists(d, 'src', m)).length;
+      if (n >= 2) return 60;
+      return n === 1 && /^\s*sandbox\s*=/m.test(read(path.join(d, 'pyproject.toml'))) ? 55 : 0;
+    },
+  },
+  {
+    // imposed names: llm_sdk/ (copied from the subject), src/ run with
+    // python -m src, data/input/function_calling_tests.json
+    id: 'call_me_maybe', name: 'call me maybe', group: 'Python', tester: 'call_me_maybe/run.py',
+    score: (d) => (exists(d, 'llm_sdk') ? 40 : 0)
+      + (exists(d, 'data', 'input', 'function_calling_tests.json')
+         || exists(d, 'data', 'input', 'functions_definition.json') ? 30 : 0)
+      + (exists(d, 'src', '__main__.py') ? 10 : 0),
+  },
+  {
+    // no file name imposed: src/ layout + pyproject, the subject's model names
+    id: 'rag', name: 'RAG against the machine', group: 'Python', tester: 'rag/run.py',
+    score: (d) => {
+      if (!exists(d, 'pyproject.toml') || !isDir(path.join(d, 'src'))) return 0;
+      if (findFile(path.join(d, 'src'), (n, p) => n.endsWith('.py')
+          && /StudentSearchResults|MinimalSource|search_dataset/.test(read(p)), 2)) return 60;
+      return /bm25|Qwen3-0\.6B|vllm/i.test(read(path.join(d, 'pyproject.toml')) + read(path.join(d, 'README.md'))) ? 50 : 0;
+    },
+  },
+  {
+    // "Makefile, *.c, *.h in directory coders/", program name codexion
+    id: 'codexion', name: 'Codexion', group: 'C', tester: 'codexion/run.py',
+    score: (d) => (/codexion/.test(read(path.join(d, 'coders', 'Makefile'))) ? 60 : 0)
+      + (exists(d, 'coders') && ls(path.join(d, 'coders')).some((n) => n.endsWith('.c')) ? 10 : 0)
+      + (path.basename(d) === 'coders' && /codexion/.test(read(path.join(d, 'Makefile'))) ? 50 : 0),
+  },
+  {
+    // no file name in the subject, but its Makefile rules: run-server, run-client-gui
+    id: 'answer_protocol', name: 'The Answer Protocol', group: 'Network', tester: 'answer_protocol/run.py',
+    score: (d) => {
+      const mk = read(path.join(d, 'Makefile'));
+      return /^run-server\s*:/m.test(mk) && /^run-client-gui\s*:/m.test(mk) ? 60 : 0;
+    },
+  },
+  {
+    // a compose file at the root (Inception keeps it in srcs/) and a README
+    // about modules, or frontend + backend folders
+    id: 'transcendence', name: 'ft_transcendence', group: 'Web', tester: 'transcendence/run.py',
+    score: (d) => {
+      if (exists(d, 'srcs', 'docker-compose.yml') || exists(d, 'srcs', 'docker-compose.yaml')) return 0;
+      if (!['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].some((n) => exists(d, n))) return 0;
+      const names = ls(d);
+      let s = 0;
+      const readme = read(path.join(d, 'README.md'));
+      if (/transcend/i.test(readme) || /\b(major|minor)\b[\s\S]{0,300}\bmodules?\b/i.test(readme)) s += 60;
+      if (names.some((n) => /^(frontend|front|client|web)$/i.test(n)) && names.some((n) => /^(backend|back|server|api)$/i.test(n))) s += 55;
+      return s;
+    },
+  },
 ];
 
 function pyScore(d, spec) {
@@ -718,7 +777,7 @@ async function mainMenu(start) {
     else if (c[0] === 'pc') await cleanPc();
     else if (c[0] === 'force') {
       const all = [
-        ...['C', 'Sysadmin'].flatMap((g) => [{ section: g },
+        ...['C', 'Sysadmin', 'Network', 'Web'].flatMap((g) => [{ section: g },
           ...C_PROJECTS.filter((pr) => pr.group === g).map((pr) => ({ label: pr.name, value: { ...pr, kind: 'c', dir } }))]),
         { section: 'Python' },
         ...SPECS.map((sp) => ({ label: sp.title, value: { id: sp.project, name: sp.title, tester: 'py/run_tests.py', spec: sp, kind: 'py', dir } })),

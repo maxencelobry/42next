@@ -113,6 +113,18 @@ const C_PROJECTS = [
     id: 'pacman', name: 'Pacman', group: 'Python', tester: 'pacman/run.py',
     score: (d) => (exists(d, 'pac-man.py') ? 60 : 0),
   },
+  {
+    // no file name in the subject: a map file ("nb_drones: 5", "start_hub: ...")
+    // near .py files, or a .py at the root that parses that format
+    id: 'flyin', name: 'Fly-in', group: 'Python', tester: 'flyin/run.py',
+    score: (d) => {
+      const py = ls(d).filter((n) => n.endsWith('.py'));
+      if (!py.length) return 0;
+      const isMap = (t) => /^\s*nb_drones\s*:/m.test(t) && /^\s*start_hub\s*:/m.test(t);
+      if (findFile(d, (n, p) => (n.endsWith('.txt') || !n.includes('.')) && isMap(read(p)))) return 60;
+      return py.some((n) => /nb_drones/.test(read(path.join(d, n))) && /start_hub/.test(read(path.join(d, n)))) ? 55 : 0;
+    },
+  },
 ];
 
 function pyScore(d, spec) {

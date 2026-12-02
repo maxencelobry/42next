@@ -13,6 +13,6 @@
     "type": "git",
     "url": "https://github.com/maxencelobry/42next.git"
   },
-  "keywords": ["42", "42school", "tester", "libft", "ft_printf", "get_next_line", "push_swap", "born2beroot", "netpractice", "inception", "a-maze-ing", "pacman", "norminette"],
+  "keywords": ["42", "42school", "tester", "libft", "ft_printf", "get_next_line", "push_swap", "born2beroot", "netpractice", "inception", "a-maze-ing", "pacman", "fly-in", "norminette"],
   "license": "MIT"
 }

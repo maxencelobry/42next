@@ -131,11 +131,12 @@ the Inception VM itself to check the domain in `/etc/hosts` and the volumes
 in `/home/<login>/data` too.
 
 Inside the Born2beRoot VM, `42next` (any folder) runs the server checks as
-root: sudo asks your password, nothing is changed. The VM has no node? Then
-the install command prints the one line to run instead:
+root: sudo asks your password, nothing is changed. A VM set up as the
+subject asks has no node and no curl: this one line (busybox is always
+there on Debian) runs the same checks:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/maxencelobry/42next/main/testers/born2beroot/check.sh -o /tmp/check.sh && sudo bash /tmp/check.sh
+busybox wget -qO /tmp/check.sh https://raw.githubusercontent.com/maxencelobry/42next/main/testers/born2beroot/check.sh && sudo bash /tmp/check.sh
 ```
 
 Python covers Growing Code, Code Cultivation, Garden Guardian, Data Quest,

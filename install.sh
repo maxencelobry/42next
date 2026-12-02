@@ -27,6 +27,8 @@ if ! command -v node >/dev/null && b2br_vm; then
 	echo
 	echo "  curl -fsSL $raw -o /tmp/check.sh && sudo bash /tmp/check.sh"
 	echo
+	echo "(without curl: busybox wget -qO /tmp/check.sh $raw && sudo bash /tmp/check.sh)"
+	echo
 	echo "With node installed (sudo apt install nodejs), 42next itself runs them too."
 	exit 0
 fi

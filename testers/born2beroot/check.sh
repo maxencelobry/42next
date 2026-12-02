@@ -196,7 +196,12 @@ else
 	ok "no graphical server process running"
 fi
 tgt=$(systemctl get-default 2>/dev/null)
-if [ "$tgt" = graphical.target ]; then
+# graphical.target is the Debian default even on a minimal install: with no
+# display server installed it boots to the text console like multi-user.target.
+# The subject only forbids the graphical server itself (checked above).
+if [ "$tgt" = graphical.target ] && [ -z "$gui" ]; then
+	info "default target: graphical.target (Debian default; no display server installed, so a text console)"
+elif [ "$tgt" = graphical.target ]; then
 	warn "default systemd target is graphical.target" "a server should boot to multi-user.target" "systemctl get-default"
 elif [ -n "$tgt" ]; then
 	ok "default target: $tgt"
@@ -408,11 +413,15 @@ else
 			us=$(ufw status verbose 2>&1)
 			if printf '%s\n' "$us" | grep -q '^Status: active'; then
 				ok "UFW active"
+				rules=$(printf '%s\n' "$us" | sed -n '/^--/,$p' | sed '1d' | grep -E 'ALLOW|LIMIT')
+				allowed=$(printf '%s\n' "$rules" | grep . | awk '{ print $1 }' | sed 's#/.*##' | sort -u | oneline)
 			else
 				ko "UFW active" "Status: active" "$(printf '%s\n' "$us" | head -n1)" "sudo ufw status verbose"
+				# inactive: `ufw status` lists no rule, the saved ones are
+				# still there ("ufw allow 4242", "ufw allow 8080/tcp")
+				allowed=$(ufw show added 2>/dev/null | awk '$1 == "ufw" && ($2 == "allow" || $2 == "limit") { print $3 }' \
+					| sed 's#/.*##' | sort -u | oneline)
 			fi
-			rules=$(printf '%s\n' "$us" | sed -n '/^--/,$p' | sed '1d' | grep -E 'ALLOW|LIMIT')
-			allowed=$(printf '%s\n' "$rules" | grep . | awk '{ print $1 }' | sed 's#/.*##' | sort -u | oneline)
 			if [ "$allowed" = "$SSH_PORT" ]; then
 				ok "UFW: only $SSH_PORT allowed"
 			else
@@ -994,11 +1003,17 @@ SUDO
 	# 10. users
 	l=$(line_of 'user' 'sudo')
 	g=$(printf '%s' "$l" | grep -oE '[0-9]+' | tail -n1)
-	exp_u=$(who 2>/dev/null | wc -l)
+	# "the number of users using the server": distinct users or open
+	# sessions both fit. Debian 13 `who` prints a seat0 line next to the
+	# tty1 line of a console login: that one is not a session of its own.
+	who_all=$(who 2>/dev/null)
+	exp_u=$(printf '%s\n' "$who_all" | grep . | awk '{ print $1 }' | sort -u | wc -l)
+	exp_s=$(printf '%s\n' "$who_all" | grep . | grep -vcE '^[^[:space:]]+[[:space:]]+seat[0-9]+[[:space:]]')
+	exp_w=$(printf '%s\n' "$who_all" | grep -c .)
 	if [ -z "$g" ]; then
-		ko "number of users using the server" "#User log: $exp_u" "${l:-no 'User log' line}" "who | wc -l"
-	elif [ "$g" != "$exp_u" ]; then
-		warn "user count shows $g, who says $exp_u" "$l" "who | wc -l"
+		ko "number of users using the server" "#User log: $exp_u" "${l:-no 'User log' line}" "who"
+	elif [ "$g" != "$exp_u" ] && [ "$g" != "$exp_s" ] && [ "$g" != "$exp_w" ]; then
+		warn "user count shows $g, who says $exp_u user(s), $exp_s session(s)" "$l" "who"
 	else
 		ok "users logged in: $g"
 	fi

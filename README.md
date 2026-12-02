@@ -117,6 +117,7 @@ test and keeps the menu. The last run is at the top of the menu.
 | Python | output line by line, authorized functions, type hints, flake8, mypy |
 | A-Maze-ing | 30+ bad configs, every maze checked (walls, border, connectivity, 3x3 areas, shortest path, perfect, "42", seed), the menu, the `mazegen` package |
 | Pacman | Makefile rules, lint, bad arguments, configs and highscores, the game played headless with pygame |
+| Fly-in | 24 bad maps, every turn replayed (moves, blocked and restricted zones, zone and connection capacity, all drones delivered), fewest turns, 120 drones, the benchmark targets of your map files |
 
 For the live Inception checks, start your stack with `make` first: 42next
 only reads the running containers, it never starts or stops them.

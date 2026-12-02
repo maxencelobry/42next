@@ -48,7 +48,20 @@ C = {"ft_libft": "libft", "ft_printf": "printf", "ft_gnl": "gnl",
      "netpractice": "netpractice"}
 # testers with no sample project: smoke cases only (netpractice has one,
 # its smoke cases stay)
-SMOKE = ["born2beroot", "netpractice", "inception", "pacman"]
+SMOKE = ["born2beroot", "netpractice", "inception", "pacman", "flyin"]
+TELEPORT = """import sys
+
+if __name__ == "__main__":
+    nb, end = 1, "goal"
+    with open(sys.argv[1]) as fh:
+        for line in fh:
+            key, _, value = line.partition(":")
+            if key.strip() == "nb_drones" and value.strip().isdigit():
+                nb = int(value)
+            elif key.strip() == "end_hub" and value.split():
+                end = value.split()[0]
+    print(" ".join(f"D{i}-{end}" for i in range(1, nb + 1)))
+"""
 
 
 # ---------------------------------------------------------------- mutations
@@ -311,6 +324,15 @@ def cases():
              # "defines" shows when pydantic is missing; with it, the
              # behaviour tests fail instead
              want=[r"KO +(defines SpaceStation|SpaceStation)"], rc=1))
+
+    # ------------------------------------------------------------ 2026-12-02
+    # no Fly-in sample project yet: a fake program that puts every drone
+    # on the end zone at turn 1 (and accepts any map)
+    add(Case("flyin teleported drones and a lax parser are KO", "",
+             "flyin", ["--only", "rules,parser"],
+             mutate=lambda d: write(d + "/fly.py", TELEPORT),
+             want=[r"KO +linear .*: simulation follows the rules",
+                   r"not connected", r"KO +bad_type: refused with an error"]))
 
     # ------------------------------------------------------------ 2026-12-01
     add(Case("netpractice bad IP is KO", "netpractice", "netpractice",

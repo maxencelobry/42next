@@ -17,7 +17,11 @@ config value is missing or invalid, and it ignores # comment lines.
 
 Headless: pygame runs with SDL_VIDEODRIVER=dummy, and its event queue is
 fed by a small driver (Enter to start, then key presses) so that the game
-itself runs, not only its main menu. Another library runs under xvfb-run
+itself runs, not only its main menu. With one life and every time set to 1
+the game ends quickly: the texts drawn with pygame.font show the end screen,
+a name is typed there, and the files written afterwards must contain it
+(the highscore save; a 13-character name must not be saved as it is).
+Another library runs under xvfb-run
 when it exists, else the runtime groups are skipped. The real display is
 never used.
 --quick: shorter runs, fewer random games, no search of the faulty key.
@@ -58,7 +62,8 @@ GROUPS = [
               "file"),
     ("config", "config file: # comments, missing keys, invalid values, "
                "unknown keys"),
-    ("highscore", "highscore file: missing, corrupted, wrong content"),
+    ("highscore", "highscore file: missing, corrupted, wrong content; the "
+                  "name typed at the end of a game is saved (pygame)"),
     ("generator", "the A-Maze-ing generator fails"),
     ("play", "random key presses, window close, time limit, game over "
              "(pygame)"),
@@ -99,6 +104,11 @@ Q = {
                 'cleanly."',
     "hs_robust": '"Be robust to file errors (missing file, invalid format, '
                  'etc.)."',
+    "hs_save": '"Load highscores at game start and save them at game end." '
+               '/ "Allow players to enter their name when they end the game '
+               '(win or lose)."',
+    "hs_name": '"Handle player names (max 10 characters, alphanumeric and '
+               'spaces only)."',
     "makefile": '"Include a Makefile in your activity to automate common '
                 'tasks. It must contain the following rules"',
     "install": '"install: Install activity dependencies using pip, uv, '
@@ -410,8 +420,11 @@ def collect_imports(src: Source) -> List[ImportUse]:
 
 
 class Project:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, real: Optional[str] = None) -> None:
+        # path: a local copy (a project on a Windows disk read through WSL
+        # is slow to read); real: the project itself (git)
         self.path = path
+        self.real = real or path
         self.has_main = os.path.isfile(os.path.join(path, MAIN))
         self.make = core.makefile_text(path)
         self.targets = core.makefile_targets(self.make) if self.make else set()
@@ -584,20 +597,23 @@ class Dry:
         self.keep = keep
         self.ws: Optional[core.Workspace] = None
         self.cache: Dict[str, Tuple[int, str]] = {}
+        self.lock = threading.Lock()
 
     def recipe(self, target: str) -> Tuple[int, str]:
-        if target in self.cache:
+        with self.lock:
+            if target in self.cache:
+                return self.cache[target]
+            if not core.have("make"):
+                self.cache[target] = (127, "")
+                return self.cache[target]
+            if self.ws is None:
+                self.ws = core.Workspace(self.project, keep=self.keep,
+                                         prefix="42next-pac-dry-")
+            res = core.run(["make", "-n", target], cwd=self.ws.dir,
+                           timeout=30)
+            self.cache[target] = (res.rc if res.rc is not None else 1,
+                                  core.output(res))
             return self.cache[target]
-        if not core.have("make"):
-            self.cache[target] = (127, "")
-            return self.cache[target]
-        if self.ws is None:
-            self.ws = core.Workspace(self.project, keep=self.keep,
-                                     prefix="42next-pac-dry-")
-        res = core.run(["make", "-n", target], cwd=self.ws.dir, timeout=30)
-        self.cache[target] = (res.rc if res.rc is not None else 1,
-                              core.output(res))
-        return self.cache[target]
 
     def close(self) -> None:
         if self.ws is not None:
@@ -653,6 +669,7 @@ def find_config(proj: Project, dry: Dry) -> None:
 DRIVER = r'''"""42next-pac-driver: runs pac-man.py and sends key presses."""
 import os
 import random
+import re
 import runpy
 import sys
 import time
@@ -661,6 +678,7 @@ SCRIPT = sys.argv[1]
 sys.argv = sys.argv[1:]
 sys.path[0] = os.path.dirname(os.path.abspath(SCRIPT))
 MODE = os.environ.get("NEXT42_PAC_MODE", "")
+NAME = os.environ.get("NEXT42_PAC_NAME", "")
 RNG = random.Random(int(os.environ.get("NEXT42_PAC_SEED", "0") or 0))
 LOG = os.environ.get("NEXT42_PAC_LOG", "")
 
@@ -796,6 +814,10 @@ def _setup():
         if step == 0:
             press(k.K_RETURN, "\r")
             st["next"] = now + 0.8
+            st["started"] = now + 0.3
+            return
+        if MODE == "save":
+            save_step(now)
             return
         if MODE == "quit":
             post(ev.Event(pygame.QUIT))
@@ -808,6 +830,33 @@ def _setup():
             key = RNG.choice(moves)
             press(key, uni_of(key))
             st["next"] = now + 0.25
+
+    def save_step(now):
+        """End screen seen: type NAME, Enter, then close the window."""
+        st["next"] = now + 0.05
+        if st.get("queue") is None:
+            end = st.get("end")
+            if end is None:
+                return
+            go = end + 3.0
+            if st.get("prompt") is not None:
+                go = min(go, max(end + 0.7, st["prompt"] + 0.3))
+            if now < go:
+                return
+            st["queue"] = list(NAME) + ["\r"]
+            note("typing the name " + repr(NAME) + ", then Enter")
+        if st["queue"]:
+            c = st["queue"].pop(0)
+            if c == "\r":
+                press(k.K_RETURN, "\r")
+                st["quit_at"] = now + 1.5
+            else:
+                press(ord(c.lower()) if c.isascii() else k.K_UNKNOWN, c)
+            st["next"] = now + 0.08
+        elif now >= st.get("quit_at", float("inf")):
+            post(ev.Event(pygame.QUIT))
+            note("window close (QUIT event)")
+            st["next"] = float("inf")
 
     def get(*a, **kw):
         feed()
@@ -859,6 +908,62 @@ def _setup():
     pygame.display.flip, pygame.display.update = flip, update
     pygame.key.get_pressed = lambda: Pressed()
     pygame.mouse.get_pos = lambda: st["pos"]
+    if MODE == "save":
+        _watch_texts(pygame, st, note)
+
+
+END_TEXT = re.compile(r"game\s*over|victory|congrat|you\s*(win|won|lose|"
+                      r"lost)|final\s*score|well\s*done|defeat|your\s*name|"
+                      r"enter\s*(a\s*|the\s*)?name", re.I)
+NAME_TEXT = re.compile(r"name", re.I)
+
+
+def _watch_texts(pygame, st, note):
+    """save mode: the texts the game draws tell when the end screen (game
+    over / victory, name entry) is shown."""
+    def saw(text):
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", "replace")
+        if not isinstance(text, str) or st["t0"] is None \
+                or time.monotonic() < st.get("started", float("inf")):
+            return
+        now = time.monotonic()
+        if st.get("end") is None and END_TEXT.search(text):
+            st["end"] = now
+            note("end screen text: " + repr(text[:40]))
+        if st.get("end") is not None and st.get("prompt") is None \
+                and NAME_TEXT.search(text):
+            st["prompt"] = now
+
+    try:
+        base = pygame.font.Font
+
+        class Font(base):
+            def render(self, text, *a, **kw):
+                saw(text)
+                return super().render(text, *a, **kw)
+
+        pygame.font.Font = Font
+        import pygame.sysfont as sf
+        if getattr(sf, "Font", None) is base:
+            sf.Font = Font          # pygame.font.SysFont builds with it
+    except Exception:
+        pass
+    try:
+        import pygame.freetype as ft
+
+        class FtFont(ft.Font):
+            def render(self, text, *a, **kw):
+                saw(text)
+                return super().render(text, *a, **kw)
+
+            def render_to(self, surf, dest, text, *a, **kw):
+                saw(text)
+                return super().render_to(surf, dest, text, *a, **kw)
+
+        ft.Font = FtFont
+    except Exception:
+        pass
 
 
 if MODE:
@@ -939,6 +1044,51 @@ sys.meta_path.insert(0, _Finder())
 '''
 
 
+# Speed: the groups run at the same time (threads, core.Recorder) and the
+# game runs of a group at the same time too, but a student program only
+# starts when one of the CPU slots is free: a run gets the time it would get
+# alone, so "still running after 5s" means the same as one run at a time.
+SLOTS = threading.BoundedSemaphore(max(2, os.cpu_count() or 2))
+STOPPING = threading.Event()
+LIVE: Set[Any] = set()
+LIVE_LOCK = threading.Lock()
+
+
+class Slot:
+    """Hold a CPU slot (raises KeyboardInterrupt once ctrl-c was hit)."""
+
+    def __enter__(self) -> "Slot":
+        while not SLOTS.acquire(timeout=0.2):
+            if STOPPING.is_set():
+                raise KeyboardInterrupt
+        if STOPPING.is_set():
+            SLOTS.release()
+            raise KeyboardInterrupt
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        SLOTS.release()
+
+
+def kill_all() -> None:
+    """Ctrl-C: no new program starts, the running ones are killed."""
+    STOPPING.set()
+    with LIVE_LOCK:
+        procs = list(LIVE)
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (OSError, AttributeError):
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+
+# game runs of every group: more threads than slots (they wait for one)
+CASES = ThreadPoolExecutor(max_workers=64)
+
+
 class Outcome:
     def __init__(self, rc: Optional[int], out: str, alive: bool,
                  elapsed: float, events: List[str]) -> None:
@@ -1008,11 +1158,16 @@ class Case:
 class Env:
     """Temporary copy + venv with the project's dependencies."""
 
-    def __init__(self, proj: Project, args: Any, dry: Dry) -> None:
+    def __init__(self, proj: Project, args: Any, dry: Dry,
+                 src: Optional[core.Workspace] = None) -> None:
         self.proj = proj
         self.args = args
         self.dry = dry
+        self.src = src
         self.done = False
+        self.planned = False
+        self._setup_lock = threading.Lock()
+        self._base_future: Optional[Any] = None
         self.ws: Optional[core.Workspace] = None
         self.venv: Optional[str] = None
         self.user_mode = False
@@ -1075,12 +1230,23 @@ class Env:
             e.update(extra)
         return e
 
+    def wait(self) -> None:
+        """Wait for the setup when this run makes one (main() decides, as
+        when the groups ran one after the other)."""
+        if self.planned:
+            self.setup()
+
     def setup(self) -> None:
-        if self.done:
-            return
-        self.done = True
+        """Copy, venv, make install (once: other threads wait for it)."""
+        with self._setup_lock:
+            if self.done:
+                return
+            self._setup()
+            self.done = True
+
+    def _setup(self) -> None:
         self.ws = core.Workspace(self.proj.path, keep=self.args.keep,
-                                 prefix="42next-pac-")
+                                 prefix="42next-pac-", source=self.src)
         os.makedirs(self.tmp("userbase"), exist_ok=True)
         os.makedirs(self.tmp("cases"), exist_ok=True)
         SUBST[:] = [(self.tmp("cases") + os.sep, ""),
@@ -1089,10 +1255,7 @@ class Env:
         with open(self.tmp("42next-pac-driver.py"), "w") as fh:
             fh.write(DRIVER)
         venv = self.tmp("venv")
-        res = core.run([sys.executable, "-m", "venv",
-                        "--system-site-packages", venv], timeout=180)
-        if res.rc == 0 and os.path.isfile(os.path.join(venv, "bin",
-                                                       "python")):
+        if self._fast_venv(venv) or self._full_venv(venv):
             self.venv = venv
         else:
             self.user_mode = True
@@ -1102,6 +1265,37 @@ class Env:
             return
         self._check_imports()
         self._pick_backend()
+
+    @staticmethod
+    def _fast_venv(venv: str) -> bool:
+        """A venv without pip (0.7s instead of 3 to 18s on WSL): with
+        --system-site-packages its python runs the pip of this python,
+        which installs into the venv; bin/pip and bin/pip3 call it."""
+        res = core.run([sys.executable, "-m", "venv",
+                        "--system-site-packages", "--without-pip", venv],
+                       timeout=180)
+        py = os.path.join(venv, "bin", "python")
+        ok = res.rc == 0 and os.path.isfile(py) and core.run(
+            [py, "-B", "-c", "import importlib.util, sys; "
+             "sys.exit(importlib.util.find_spec('pip') is None)"],
+            timeout=60).rc == 0
+        if not ok:
+            shutil.rmtree(venv, ignore_errors=True)
+            return False
+        ver = "%d.%d" % sys.version_info[:2]
+        for name in ("pip", "pip3", "pip" + ver):
+            path = os.path.join(venv, "bin", name)
+            with open(path, "w") as fh:
+                fh.write(f'#!/bin/sh\nexec "{py}" -m pip "$@"\n')
+            os.chmod(path, 0o755)
+        return True
+
+    @staticmethod
+    def _full_venv(venv: str) -> bool:
+        res = core.run([sys.executable, "-m", "venv",
+                        "--system-site-packages", venv], timeout=180)
+        py = os.path.join(venv, "bin", "python")
+        return res.rc == 0 and os.path.isfile(py)
 
     def _install(self) -> None:
         assert self.ws is not None
@@ -1263,10 +1457,10 @@ class Env:
                              "NEXT42_PAC_LOG": log_path,
                              **case.extra_env}, case.pythonpath)
         timeout = case.timeout or self.alive_time
-        start = time.monotonic()
         alive = False
         rc: Optional[int] = None
-        with open(out_path, "wb") as out:
+        with Slot(), open(out_path, "wb") as out:
+            start = time.monotonic()
             try:
                 proc = subprocess.Popen(
                     cmd or self.command(case), cwd=case.cwd or self.ws.dir,
@@ -1275,6 +1469,8 @@ class Env:
                     start_new_session=True)
             except OSError as exc:
                 return Outcome(127, str(exc), False, 0.0, [])
+            with LIVE_LOCK:
+                LIVE.add(proc)
             try:
                 if stdin and proc.stdin is not None:
                     proc.stdin.write(stdin)
@@ -1294,22 +1490,26 @@ class Env:
                     pass
                 proc.wait()
             finally:
+                with LIVE_LOCK:
+                    LIVE.discard(proc)
                 if proc.stdin is not None:
                     try:
                         proc.stdin.close()
                     except OSError:
                         pass
-        elapsed = time.monotonic() - start
+            elapsed = time.monotonic() - start
         text = read_text(out_path, 1 << 22) or ""
         if len(text) > 200000:
             text = text[-200000:]
         events = (read_text(log_path) or "").splitlines()
         return Outcome(None if alive else rc, text, alive, elapsed, events)
 
+    def start_all(self, cases: List[Case]) -> List[Any]:
+        """Start the runs (each waits for a CPU slot); futures."""
+        return [CASES.submit(self.launch, c) for c in cases]
+
     def run_all(self, cases: List[Case]) -> List[Outcome]:
-        workers = max(2, min(8, (os.cpu_count() or 4) // 2))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            return list(ex.map(self.launch, cases))
+        return [f.result() for f in self.start_all(cases)]
 
     def write_case(self, name: str, content: Any) -> str:
         path = os.path.join(self.tmp("cases"), name)
@@ -1326,9 +1526,18 @@ class Env:
         return [self.write_case("default-config.json",
                                 json.dumps(DEFAULT_CONFIG, indent=2))]
 
+    def start_baseline(self) -> None:
+        """Start the run with the project's own config (once)."""
+        with self._lock:
+            if self._base_future is None:
+                case = Case("baseline", self.config_arg())
+                self._base_future = CASES.submit(self.launch, case)
+
     def baseline(self) -> Outcome:
         if self._baseline is None:
-            self._baseline = self.launch(Case("baseline", self.config_arg()))
+            self.start_baseline()
+            assert self._base_future is not None
+            self._baseline = self._base_future.result()
         return self._baseline
 
     def runtime(self) -> Optional[str]:
@@ -1336,6 +1545,11 @@ class Env:
         self.setup()
         if self.reason:
             return self.reason
+        if self.backend == "pygame":
+            # pygame runs with SDL_VIDEODRIVER=dummy: no display error to
+            # look for in the baseline run, which runs in the background
+            self.start_baseline()
+            return None
         base = self.baseline()
         if not base.alive and (DISPLAY_ERR.search(base.out)
                                and self.backend != "pygame"):
@@ -1642,6 +1856,7 @@ def group_readme(rep: core.Report, proj: Project, env: Env) -> None:
         rep.warn("the Highscore section does not say why it was done this "
                  "way", "subject: " + Q["readme_hs"])
     maze = section_body(text, ("maze generation", "maze gen", "maze"))
+    env.wait()
     names = env.mazes() if env.done else (proj.archive_mods or [])
     want = names or ["mazegen"]
     if maze is not None and not any(n.lower() in maze.lower()
@@ -1721,24 +1936,24 @@ def group_makefile(rep: core.Report, proj: Project, env: Env,
               detail="subject: " + Q["makefile"] if missing else None)
     if "lint" in proj.targets:
         check_lint_recipe(rep, proj, dry)
+    env.setup()
     if "install" in proj.targets:
-        env.setup()
         check_install(rep, env)
-    else:
-        env.setup()
+    runs = {rule: start_make_run(env, rule) for rule in ("run", "debug")
+            if rule in proj.targets}
     our = lint_results(proj, env)
     if "lint" in proj.targets:
         check_make_lint(rep, env, our)
-    if "run" in proj.targets:
-        check_make_run(rep, env, "run")
-    if "debug" in proj.targets:
-        check_make_run(rep, env, "debug")
+    for rule, fut in runs.items():
+        check_make_run(rep, env, rule, fut)
     if "clean" in proj.targets:
         check_clean(rep, proj)
 
 
 def check_lint_recipe(rep: core.Report, proj: Project, dry: Dry) -> None:
     rc, text = dry.recipe("lint")
+    # make -n prints a command split with "\" on several lines: one command
+    text = re.sub(r"\\\r?\n\s*", " ", text)
     cmds = [ln for ln in text.splitlines() if ln.strip()]
     has_flake = any(re.search(r"\bflake8\b", c) for c in cmds)
     mypy_lines = [c for c in cmds if re.search(r"\bmypy\b", c)]
@@ -1806,8 +2021,9 @@ def check_install(rep: core.Report, env: Env) -> None:
 def check_make_lint(rep: core.Report, env: Env,
                     our: Optional[Dict[str, Tuple[bool, str]]]) -> None:
     assert env.ws is not None
-    res = core.run(["make", "lint"], cwd=env.ws.dir, env=env.base_env(),
-                   timeout=600)
+    with Slot():
+        res = core.run(["make", "lint"], cwd=env.ws.dir,
+                       env=env.base_env(), timeout=600)
     out = core.output(res)
     if our is None:
         rep.skip("make lint", "flake8 and mypy are needed to judge it")
@@ -1829,19 +2045,27 @@ def check_make_lint(rep: core.Report, env: Env,
         rep.check("make lint agrees with flake8 . + mypy .", True)
 
 
-def check_make_run(rep: core.Report, env: Env, rule: str) -> None:
-    why = env.runtime()
-    if why:
-        rep.skip(f"make {rule}", why)
-        return
-    assert env.ws is not None
-    base = env.baseline()
+def start_make_run(env: Env, rule: str) -> Optional[Any]:
+    """Start `make run` / `make debug` (a future), None when the game
+    cannot run."""
+    if env.runtime():
+        return None
     case = Case(f"make {rule}", [], mode="", timeout=env.alive_time + 1)
     cmd = ["make", rule]
     if env.backend == "xvfb":
         cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x1024x24"] + cmd
     stdin = b"c\n" if rule == "debug" else b""
-    out = env.launch(case, cmd=cmd, stdin=stdin)
+    return CASES.submit(env.launch, case, cmd, stdin)
+
+
+def check_make_run(rep: core.Report, env: Env, rule: str,
+                   fut: Optional[Any]) -> None:
+    why = env.runtime()
+    if why or fut is None:
+        rep.skip(f"make {rule}", why or "the game cannot run")
+        return
+    out = fut.result()
+    base = env.baseline()
     bad = out.traceback or out.crashed or (base.alive and not out.alive)
     _, recipe = env.dry.recipe(rule)
     quote = Q[rule]
@@ -1908,6 +2132,7 @@ def check_clean(rep: core.Report, proj: Project) -> None:
 # --------------------------------------------------------------------------
 
 _LINT: Dict[str, Any] = {}
+_LINT_LOCK = threading.Lock()
 
 
 def tool_cmd(name: str) -> Optional[List[str]]:
@@ -1923,29 +2148,39 @@ def tool_cmd(name: str) -> Optional[List[str]]:
 
 def lint_results(proj: Project,
                  env: Env) -> Optional[Dict[str, Tuple[bool, str]]]:
-    """flake8 . and mypy . in a fresh copy; None when a tool is missing."""
-    if "res" in _LINT:
-        return _LINT["res"]
+    """flake8 . and mypy . in a fresh copy; None when a tool is missing.
+    Computed once (the makefile and lint groups both ask)."""
+    with _LINT_LOCK:
+        if "res" not in _LINT:
+            _LINT["res"] = _lint_results(proj, env)
+        res: Optional[Dict[str, Tuple[bool, str]]] = _LINT["res"]
+        return res
+
+
+def _lint_results(proj: Project,
+                  env: Env) -> Optional[Dict[str, Tuple[bool, str]]]:
     flake = tool_cmd("flake8")
     mypy = tool_cmd("mypy")
     _LINT["tools"] = (flake, mypy)
     if flake is None or mypy is None:
-        _LINT["res"] = None
         return None
     res: Dict[str, Tuple[bool, str]] = {}
     with core.Workspace(proj.path, prefix="42next-pac-lint-") as ws:
         env_vars = {"PYTHONDONTWRITEBYTECODE": "1"}
-        r = core.run(flake + ["."], cwd=ws.dir, timeout=300, env=env_vars)
+        with Slot():
+            r = core.run(flake + ["."], cwd=ws.dir, timeout=300,
+                         env=env_vars)
         res["flake8"] = (r.rc == 0 and not r.timed_out,
                          "timeout" if r.timed_out else core.output(r))
-        with core.mypy_cache(ws.tmp("mypy-cache")) as cache:
+        # mypy sees the project's dependencies once make install is done
+        env.wait()
+        with core.mypy_cache(ws.tmp("mypy-cache")) as cache, Slot():
             cmd = mypy + ["."] + MYPY_FLAGS + ["--cache-dir", cache]
             if env.done and env.python and not env.missing:
                 cmd += ["--python-executable", env.python]
             r = core.run(cmd, cwd=ws.dir, timeout=600, env=env_vars)
         res["mypy"] = (r.rc == 0 and not r.timed_out,
                        "timeout" if r.timed_out else core.output(r))
-    _LINT["res"] = res
     return res
 
 
@@ -2133,6 +2368,7 @@ def group_source(rep: core.Report, proj: Project, env: Env) -> None:
 
 
 def check_maze_source(rep: core.Report, proj: Project, env: Env) -> None:
+    env.wait()
     known = set(proj.archive_mods) | set(env.installed_maze)
     imported = {u.name for u in proj.imports}
     used = sorted(n for n in known if n in imported)
@@ -2190,7 +2426,6 @@ def group_usage(rep: core.Report, proj: Project, env: Env) -> None:
     rep.section("usage", gid="usage")
     if not runtime_or_skip(rep, env, "command line"):
         return
-    base = env.baseline()
     cfg_arg = env.config_arg()
     raw = proj.config_raw or json.dumps(proj.config_data, indent=2)
     cases: List[Case] = []
@@ -2244,7 +2479,9 @@ def group_usage(rep: core.Report, proj: Project, env: Env) -> None:
         path = env.write_case(name, raw)
         cases.append(Case(label, [path], expect="continue",
                           quote=Q["filename"], shown_args=[name]))
-    outs = env.run_all(cases)
+    futs = env.start_all(cases)
+    base = env.baseline()
+    outs = [f.result() for f in futs]
     silent = []
     for case, out in zip(cases, outs):
         if case.quote == Q["filename"]:
@@ -2361,23 +2598,6 @@ def group_config(rep: core.Report, proj: Project, env: Env,
     rep.section("config", gid="config")
     if not runtime_or_skip(rep, env, "config file"):
         return
-    base = env.baseline()
-    own = proj.config_rel or "the default config"
-    bcase = Case(f"the game starts with {own}", env.config_arg(),
-                 expect="continue", quote=Q["usage"])
-    if base.traceback or base.crashed:
-        judge(rep, bcase, base, None)
-        rep.info("the other config checks need a game that starts")
-        return
-    if base.alive:
-        rep.check(f"the game starts with {own}", True)
-    else:
-        rep.warn(f"with {own} the game stops after {base.elapsed:.1f}s",
-                 base.got())
-        baseline_note(rep, env)
-    if proj.config_note:
-        rep.info(proj.config_note + ": a config with the subject's "
-                 "suggested keys is used")
     data: Any = proj.config_data
     cases: List[Case] = []
     raw = proj.config_raw or dump(data)
@@ -2459,7 +2679,27 @@ def group_config(rep: core.Report, proj: Project, env: Env,
                  show=[cap(changes, 4)])
         kind_cases.append((kid, label, fn, paths, c))
         cases.append(c)
-    outs = env.run_all(cases)
+    futs = env.start_all(cases)
+    base = env.baseline()
+    own = proj.config_rel or "the default config"
+    bcase = Case(f"the game starts with {own}", env.config_arg(),
+                 expect="continue", quote=Q["usage"])
+    if base.traceback or base.crashed:
+        for f in futs:
+            f.cancel()
+        judge(rep, bcase, base, None)
+        rep.info("the other config checks need a game that starts")
+        return
+    if base.alive:
+        rep.check(f"the game starts with {own}", True)
+    else:
+        rep.warn(f"with {own} the game stops after {base.elapsed:.1f}s",
+                 base.got())
+        baseline_note(rep, env)
+    if proj.config_note:
+        rep.info(proj.config_note + ": a config with the subject's "
+                 "suggested keys is used")
+    outs = [f.result() for f in futs]
     result = dict(zip([id(c) for c in cases], outs))
     # messages are looked for in what a comment-free config does not print
     ref = result[id(plain_case)]
@@ -2615,18 +2855,47 @@ def group_highscore(rep: core.Report, proj: Project, env: Env) -> None:
     if not runtime_or_skip(rep, env, "highscore file"):
         return
     paths, repo_file = highscore_target(proj)
-    if not paths and not repo_file:
-        rep.skip("highscore file", "no highscore file name in the config "
-                 "and no highscore file in the repository")
-        return
-    base = env.baseline()
-    if base.traceback:
-        rep.skip("highscore file", "the game does not start (config group)")
-        return
-    assert env.ws is not None
-    root = hasattr(os, "geteuid") and os.geteuid() == 0
     cases: List[Case] = []
     chmod: List[str] = []
+    if paths or repo_file:
+        robust_cases(env, proj, paths, repo_file, cases, chmod)
+    saves = save_cases(env, proj, paths) if env.backend == "pygame" else []
+    since = time.time() - 1
+    futs = env.start_all(cases + [s.case for s in saves])
+    base = env.baseline()
+    if base.traceback:
+        for f in futs:
+            f.cancel()
+        rep.skip("highscore file", "the game does not start (config group)")
+    else:
+        if not cases:
+            rep.skip("highscore file", "no highscore file name in the config "
+                     "and no highscore file in the repository")
+        for case, f in zip(cases, futs):
+            judge(rep, case, f.result(), base)
+        if saves:
+            judge_saves(rep, saves, [f.result() for f in futs[len(cases):]],
+                        since)
+        else:
+            rep.skip("name saved at the end of a game", "only for pygame "
+                     "games (the key presses go through the pygame event "
+                     "queue)")
+    for f in futs:
+        if not f.cancelled():
+            f.exception()       # wait: the files are restored below
+    for fpath in chmod:
+        try:
+            os.chmod(fpath, 0o600)
+        except OSError:
+            pass
+
+
+def robust_cases(env: Env, proj: Project, paths: Optional[List[Path]],
+                 repo_file: Optional[str], cases: List[Case],
+                 chmod: List[str]) -> None:
+    """Runs with a missing / broken highscore file (HS_CASES)."""
+    assert env.ws is not None
+    root = hasattr(os, "geteuid") and os.geteuid() == 0
     for i, (label, content) in enumerate(HS_CASES):
         if label.startswith("unreadable") and root:
             continue
@@ -2663,10 +2932,13 @@ def group_highscore(rep: core.Report, proj: Project, env: Env) -> None:
             if label == "in a folder that does not exist":
                 continue
             copy_dir = os.path.join(folder, "project")
-            shutil.copytree(env.ws.dir, copy_dir, symlinks=True,
-                            ignore=shutil.ignore_patterns(
-                                ".venv", "venv", "__pycache__",
-                                ".mypy_cache"))
+            try:
+                shutil.copytree(env.ws.dir, copy_dir, symlinks=True,
+                                ignore=shutil.ignore_patterns(
+                                    ".venv", "venv", "__pycache__",
+                                    ".mypy_cache"))
+            except shutil.Error:
+                pass        # a file the running games just replaced
             target = os.path.join(copy_dir, repo_file)
             if os.path.isdir(target):
                 shutil.rmtree(target)
@@ -2686,14 +2958,141 @@ def group_highscore(rep: core.Report, proj: Project, env: Env) -> None:
                               show=[f"{repo_file} -> {label}"] + (
                                   ["contents: " + core.crepr(content, 60)]
                                   if content is not None else [])))
-    outs = env.run_all(cases)
-    for case, out in zip(cases, outs):
-        judge(rep, case, out, base)
-    for fpath in chmod:
+
+
+class Save:
+    """A game played to its end screen, where a name is typed."""
+
+    def __init__(self, kind: str, name: str, case: Case,
+                 folder: str) -> None:
+        self.kind = kind            # "save", "long", "chars"
+        self.name = name
+        self.case = case
+        self.folder = folder
+
+
+SAVE_NAMES = [("save", "nextsave"), ("long", "nextxlongname"),
+              ("chars", "nx!?#ab")]
+
+
+def save_cases(env: Env, proj: Project,
+               paths: Optional[List[Path]]) -> List[Save]:
+    """One life and every time set to 1, so the game ends quickly; on the
+    end screen (seen in the texts drawn with pygame.font) a name is typed,
+    then Enter. Each run has its own copy of the project and HOME: the
+    files written there are searched for the name afterwards."""
+    assert env.ws is not None
+    data = copy.deepcopy(proj.config_data)
+    changed = []
+    for p, v in leaves(data):
+        if is_num(v) and isinstance(p[-1], str) and (
+                LIVES_KEY.match(p[-1]) or TIME_KEY.search(p[-1])):
+            set_path(data, p, 1)
+            changed.append(f'"{pattern(p)}": 1')
+    out = []
+    for kind, name in SAVE_NAMES:
+        folder = os.path.join(env.tmp("cases"), f"hs-save-{kind}")
+        copy_dir = os.path.join(folder, "project")
+        home = os.path.join(folder, "home")
+        os.makedirs(home, exist_ok=True)
         try:
-            os.chmod(fpath, 0o600)
-        except OSError:
-            pass
+            shutil.copytree(env.ws.dir, copy_dir, symlinks=True,
+                            ignore=shutil.ignore_patterns(
+                                ".venv", "venv", "__pycache__",
+                                ".mypy_cache"))
+        except shutil.Error:
+            pass        # a file the running games just replaced
+        new = copy.deepcopy(data)
+        show = list(changed)
+        if paths:
+            os.makedirs(os.path.join(folder, "hs"), exist_ok=True)
+            for p in paths:
+                set_path(new, p, os.path.join(folder, "hs",
+                                              "highscores.json"))
+            show.append(", ".join(f'"{pattern(p)}"' for p in paths)
+                        + " -> a new file")
+        cfg = os.path.join(folder, "config.json")
+        with open(cfg, "w") as fh:
+            json.dump(new, fh, indent=2)
+        label = {"save": "the name typed at the end of a game is saved",
+                 "long": "a name of 13 characters is cut or refused",
+                 "chars": "a name with ! ? # is cleaned or refused"}[kind]
+        case = Case(label, [cfg], mode="save", timeout=15.0,
+                    expect="nocrash", cwd=copy_dir, quote=Q["no_crash"],
+                    shown_args=["config.json"],
+                    extra_env={"NEXT42_PAC_NAME": name, "HOME": home,
+                               "XDG_CONFIG_HOME": os.path.join(home,
+                                                               ".config"),
+                               "XDG_DATA_HOME": os.path.join(
+                                   home, ".local", "share"),
+                               "XDG_CACHE_HOME": os.path.join(home,
+                                                              ".cache")},
+                    show=(show or ["the project's config"])
+                    + ["Enter in the main menu, then nothing until a game "
+                       f"over / victory text is drawn, then {name!r} "
+                       "typed and Enter"])
+        out.append(Save(kind, name, case, folder))
+    return out
+
+
+def files_with(folder: str, needle: str, since: float) -> List[str]:
+    """Files under folder written since `since` that contain needle
+    (any case), as paths relative to folder."""
+    want = needle.lower().encode()
+    hits = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for f in files:
+            full = os.path.join(root, f)
+            try:
+                st = os.stat(full)
+                if st.st_mtime < since or st.st_size > 8 << 20:
+                    continue
+                with open(full, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            if want in data.lower():
+                hits.append(os.path.relpath(full, folder))
+    return sorted(hits)
+
+
+def judge_saves(rep: core.Report, saves: List[Save], outs: List[Outcome],
+                since: float) -> None:
+    saved = False
+    for s, out in zip(saves, outs):
+        if out.traceback or out.crashed:
+            judge(rep, s.case, out, None)
+            continue
+        if not any("typing the name" in e for e in out.events):
+            if s.kind == "save":
+                rep.skip(s.case.label, "no game over / victory screen "
+                         f"seen in {out.elapsed:.0f}s (lives and times set "
+                         "to 1; the texts drawn with pygame.font are "
+                         "watched)")
+            continue
+        hits = files_with(s.folder, s.name, since)
+        where = cap([h.replace("project" + os.sep, "", 1) for h in hits], 3)
+        detail = ("command: " + s.case.cmdline() + "\n  "
+                  + "\n  ".join(s.case.show))
+        if s.kind == "save":
+            saved = bool(hits)
+            if hits:
+                rep.check(f"{s.case.label} ({where})", True)
+            else:
+                rep.warn(f"{s.case.label}: {s.name!r} is in no file after "
+                         "the game", detail + "\nsubject: " + Q["hs_save"]
+                         + "\n(typed letter by letter on the end screen, "
+                         "then Enter: a name entry that works another way "
+                         "is not seen by this tester)")
+            continue
+        if hits:
+            rep.check(s.case.label, False, expected="at most 10 letters, "
+                      "digits or spaces saved",
+                      got=f"{s.name!r} saved as it is in {where}",
+                      detail=detail + "\nsubject: " + Q["hs_name"])
+        elif saved:
+            rep.check(s.case.label, True)
 
 
 # --------------------------------------------------------------------------
@@ -2713,11 +3112,6 @@ def group_generator(rep: core.Report, proj: Project, env: Env) -> None:
     if local:
         rep.skip("maze generator failure", f"the repository has its own "
                  f"{', '.join(local)}: it cannot be replaced")
-        return
-    base = env.baseline()
-    if base.traceback:
-        rep.skip("maze generator failure", "the game does not start "
-                 "(config group)")
         return
     fake = env.tmp("fake-maze")
     for m in mods:
@@ -2741,7 +3135,15 @@ def group_generator(rep: core.Report, proj: Project, env: Env) -> None:
                                 f"{kind}" if kind != "import" else
                                 f"import {', '.join(mods)} raises "
                                 "ModuleNotFoundError"]))
-    outs = env.run_all(cases)
+    futs = env.start_all(cases)
+    base = env.baseline()
+    if base.traceback:
+        for f in futs:
+            f.cancel()
+        rep.skip("maze generator failure", "the game does not start "
+                 "(config group)")
+        return
+    outs = [f.result() for f in futs]
     for (kind, label), case, out, mark in zip(kinds, cases, outs, marks):
         called = "call" in (read_text(mark) or "")
         if kind == "import":
@@ -2782,10 +3184,6 @@ def group_play(rep: core.Report, proj: Project, env: Env,
     if env.backend != "pygame":
         rep.skip("random key presses", "only for pygame games (the key "
                  "presses go through the pygame event queue)")
-        return
-    base = env.baseline()
-    if base.traceback:
-        rep.skip("playing", "the game does not start (config group)")
         return
     play_time = 6.0 if args.quick else 10.0
     seeds = [1] if args.quick else [1, 2, 3]
@@ -2843,7 +3241,14 @@ def group_play(rep: core.Report, proj: Project, env: Env,
                               timeout=play_time, expect="nocrash",
                               quote=Q["no_crash"],
                               shown_args=[name], show=show))
-    outs = env.run_all(cases)
+    futs = env.start_all(cases)
+    base = env.baseline()
+    if base.traceback:
+        for f in futs:
+            f.cancel()
+        rep.skip("playing", "the game does not start (config group)")
+        return
+    outs = [f.result() for f in futs]
     for case, out in zip(cases, outs):
         judge(rep, case, out, base)
         if case.mode in ("quit", "menuquit") and out.alive \
@@ -2866,8 +3271,8 @@ def group_play(rep: core.Report, proj: Project, env: Env,
 
 def group_repo(rep: core.Report, proj: Project) -> None:
     rep.section("repository", gid="repo")
-    core.check_repo(rep, proj.path)
-    res = core.run(["git", "ls-files"], cwd=proj.path, timeout=30)
+    core.check_repo(rep, proj.real)
+    res = core.run(["git", "ls-files"], cwd=proj.real, timeout=30)
     if res.rc != 0:
         return
     files = [f for f in res.out.decode("utf-8", "replace").split("\n") if f]
@@ -2900,39 +3305,55 @@ def main() -> int:
     core.header("Pacman", args.project, subject="1.1",
                 note="runtime checks: headless, in a temporary copy and "
                      "venv", verbose=args.verbose)
-    proj = Project(args.project)
-    dry = Dry(args.project, args.keep)
-    env = Env(proj, args, dry)
+    # one local copy, read by the checks and copied again when needed
+    src = core.Workspace(args.project, prefix="42next-pac-src-")
+    proj = Project(src.dir, real=args.project)
+    dry = Dry(src.dir, args.keep)
+    env = Env(proj, args, dry, src)
+    order: List[Tuple[str, Any]] = [
+        ("files", lambda r: group_files(r, proj)),
+        ("makefile", lambda r: group_makefile(r, proj, env, dry)),
+        ("lint", lambda r: group_lint(r, proj, env)),
+        ("source", lambda r: group_source(r, proj, env)),
+        ("readme", lambda r: group_readme(r, proj, env)),
+        ("usage", lambda r: group_usage(r, proj, env)),
+        ("config", lambda r: group_config(r, proj, env, args)),
+        ("highscore", lambda r: group_highscore(r, proj, env)),
+        ("generator", lambda r: group_generator(r, proj, env)),
+        ("play", lambda r: group_play(r, proj, env, args)),
+        ("repo", lambda r: group_repo(r, proj)),
+    ]
+    todo = [(g, fn) for g, fn in order if core.selected(args, g)]
+    pool = ThreadPoolExecutor(max_workers=len(todo) + 1)
     try:
         find_config(proj, dry)
-        if any(core.selected(args, g) for g in RUNTIME):
-            if proj.has_main or proj.targets:
-                env.setup()
-        if core.selected(args, "files"):
-            group_files(rep, proj)
-        if core.selected(args, "makefile"):
-            group_makefile(rep, proj, env, dry)
-        if core.selected(args, "lint"):
-            group_lint(rep, proj, env)
-        if core.selected(args, "source"):
-            group_source(rep, proj, env)
-        if core.selected(args, "readme"):
-            group_readme(rep, proj, env)
-        if core.selected(args, "usage"):
-            group_usage(rep, proj, env)
-        if core.selected(args, "config"):
-            group_config(rep, proj, env, args)
-        if core.selected(args, "highscore"):
-            group_highscore(rep, proj, env)
-        if core.selected(args, "generator"):
-            group_generator(rep, proj, env)
-        if core.selected(args, "play"):
-            group_play(rep, proj, env, args)
-        if core.selected(args, "repo"):
-            group_repo(rep, proj)
+        # the groups that run one after the other used to see a finished
+        # setup when one of these was selected
+        env.planned = (any(core.selected(args, g) for g in RUNTIME)
+                       and bool(proj.has_main or proj.targets)) or (
+            core.selected(args, "makefile") and proj.make is not None
+            and core.have("make"))
+        if env.planned:
+            pool.submit(env.setup)
+
+        def background(fn: Any) -> core.Recorder:
+            sub = core.Recorder(rep.verbose)
+            fn(sub)
+            return sub
+
+        jobs = [pool.submit(background, fn) for _, fn in todo]
+        for job in jobs:
+            job.result().replay(rep)
+    except BaseException:
+        kill_all()
+        pool.shutdown(wait=True, cancel_futures=True)
+        CASES.shutdown(wait=True, cancel_futures=True)
+        raise
     finally:
+        pool.shutdown()
         env.close()
         dry.close()
+        src.__exit__(None, None, None)
     return rep.finish()
 
 

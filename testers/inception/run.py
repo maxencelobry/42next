@@ -2524,8 +2524,10 @@ def group_credentials(rep, proj):
                where=env_rel, got=", ".join(pw) or None,
                hint="keep the .env out of git (.gitignore)")
             if not pw:
+                # the subject only asks to keep the credentials out of git
                 rep.warn(f"{env_rel} is tracked by git",
-                         f'subject: "{Q["gitignore"]}"')
+                         "no password in it, which the subject allows; "
+                         "some evaluators still want the .env ignored")
         elif tracked is None and pw and not proj.ignored(env_rel):
             rep.warn(f"{env_rel} holds passwords and no .gitignore "
                      "ignores it", f'subject: "{Q["gitignore"]}"')
@@ -2928,6 +2930,11 @@ def group_live(rep, proj):
             rep.skip("running stack", "no access to docker: add yourself "
                      "to the docker group (sudo usermod -aG docker $USER, "
                      "then log in again) or run 42next with sudo")
+        elif re.search(r"daemon running|daemon is running|cannot connect "
+                       r"to the docker daemon|failed to connect to the "
+                       r"docker api", text, re.I):
+            rep.skip("running stack", "no docker daemon here: run 42next "
+                     "in the VM where the stack runs")
         else:
             rep.skip("running stack", "docker ps failed: " + text[:120])
         return
@@ -3167,9 +3174,11 @@ def live_users(rep, proj, running):
             and "wordpress" not in core.output(res).lower():
         rep.skip("WordPress users", "wp-cli not found in the container")
         return
+    errors = []
     for path in ("/var/www/html", "/var/www/wordpress", "/var/www"):
         if res.rc == 0:
             break
+        errors.append(" ".join(core.output(res).split()))
         res = docker(base + [f"--path={path}"], timeout=60)
     try:
         users = json.loads(res.out.decode("utf-8", "replace")) \
@@ -3177,8 +3186,12 @@ def live_users(rep, proj, running):
     except ValueError:
         users = None
     if not isinstance(users, list):
-        rep.skip("WordPress users", "wp user list failed: "
-                 + core.output(res).strip()[:100])
+        errors.append(" ".join(core.output(res).split()))
+        # the real error (a database error, say), not "not a WordPress
+        # installation" from a path that was only a guess
+        why = next((e for e in errors if e and "does not seem to be a "
+                    "WordPress installation" not in e), errors[0])
+        rep.skip("WordPress users", "wp user list failed: " + why[:120])
         return
     logins = [str(u.get("user_login")) for u in users]
     admins = [str(u.get("user_login")) for u in users

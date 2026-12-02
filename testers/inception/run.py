@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - Inception tester (subject v1.1).
+"""42next - Inception tester (subject v1.5).
 
 Static checks of the repository (Makefile, srcs/docker-compose.yml, the
 Dockerfiles, the NGINX configuration, the entrypoint scripts, credentials,
@@ -57,7 +57,7 @@ GROUPS = [
     ("live", "running stack: containers, TLS, ports, volumes, users"),
 ]
 
-# Sentences of the subject (v1.1) behind every KO.
+# Sentences of the subject (v1.5) behind every KO.
 Q = {
     "makefile": "A Makefile is also required and must be located at the "
                 "root of your directory.",
@@ -88,6 +88,8 @@ Q = {
                "nginx.",
     "vol_db": "A volume that contains your WordPress database.",
     "vol_wp": "A second volume that contains your WordPress website files.",
+    "named": "You must use Docker named volumes for these two persistent "
+             "storages. Bind mounts are not allowed for these volumes.",
     "network": "A docker-network that establishes the connection between "
                "your containers.",
     "restart": "Your containers have to restart in case of a crash.",
@@ -2174,14 +2176,17 @@ def check_volumes(rep, proj):
             continue
         label = f"{svc.name} volume {mnt.source or mnt.target}"
         if mnt.kind == "anon":
-            ko(rep, f"{label}: named volume", False, "data",
+            ko(rep, f"{label}: named volume", False, "named",
                where=loc(rel, mnt.line), hint="an anonymous volume lives "
                "in /var/lib/docker/volumes")
         elif mnt.kind == "bind":
-            rep.warn(f"{label}: bind mount, not a Docker volume",
-                     f"{loc(rel, mnt.line)}\nthe subject asks for volumes "
-                     "(and the README compares Docker Volumes vs Bind "
-                     "Mounts)")
+            ko(rep, f"{label}: Docker named volume, not a bind mount", False,
+               "named", where=loc(rel, mnt.line),
+               hint="declare it under volumes: with driver_opts (type none, "
+               "o bind, device /home/<login>/data/...): it stays a named "
+               "volume")
+            rep.old_subject("a bind mount for the WordPress database or "
+                            "files (v1.5: Docker named volumes only)")
             src = mnt.source
             if src.startswith("."):
                 src = os.path.normpath(os.path.join(proj.compose_dir, src))
@@ -3063,6 +3068,16 @@ def live_volumes(rep, proj, running):
         if not ko(rep, f"{svc.name}: volume mounted", m is not None, quote,
                   expected=f"a volume on {want}", got="no mount"):
             continue
+        name = str(m.get("Name") or "")
+        named = m.get("Type") == "volume" and name and \
+            not re.fullmatch(r"[0-9a-f]{64}", name)
+        ko(rep, f"{svc.name}: {m.get('Destination')} is a Docker named "
+           "volume", bool(named), "named",
+           got=None if named else ("a bind mount" if m.get("Type") == "bind"
+                                   else f"{m.get('Type')} {name[:12]}"))
+        if m.get("Type") == "bind":
+            rep.old_subject("a bind mount for the WordPress database or "
+                            "files (v1.5: Docker named volumes only)")
         src = m.get("Source") or ""
         if m.get("Type") == "volume" and m.get("Name"):
             res = docker(["volume", "inspect", m["Name"]])
@@ -3216,7 +3231,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("Inception", args.project, subject="1.1")
+    core.header("Inception", args.project, subject="1.5")
     proj = Project(args.project)
     rep = core.Report(verbose=args.verbose)
     want = core.selected

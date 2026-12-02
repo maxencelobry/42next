@@ -510,6 +510,15 @@ def cases():
              want=[r"KO +--input: no such file: no crash",
                    r"KO +other function set: argument types match",
                    r"KO +the program calls the model"]))
+    add(Case("inception v1.5 bind mount for the database is KO", "",
+             "inception", ["--only", "compose"],
+             mutate=lambda d: (os.makedirs(d + "/srcs"), write(
+                 d + "/srcs/docker-compose.yml",
+                 "services:\n  mariadb:\n    build: requirements/mariadb\n"
+                 "    restart: always\n    volumes:\n"
+                 "      - /home/wil/data/db:/var/lib/mysql\n")),
+             want=[r"KO +mariadb volume .*: Docker named volume, not a bind",
+                   r"older subject"]))
     add(Case("transcendence 8 points and a compose password", "",
              "transcendence", ["--only", "modules,credentials"],
              mutate=transcendence_fake,

@@ -1,0 +1,7 @@
+# Scripts keep LF on every checkout: a CRLF copy (Windows, core.autocrlf)
+# breaks bash (`$'\r': command not found`) and the node / python shebangs.
+*.sh text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+Makefile text eol=lf

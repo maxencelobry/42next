@@ -54,11 +54,18 @@ else
 		mv "$old" "$dir"
 		echo "moved ~/42next to ~/.local/share/42next"
 	fi
+	# the last version that passed the CI (the stable branch), else main
 	if [ -d "$dir/.git" ]; then
-		git -C "$dir" pull --ff-only --quiet
+		git -C "$dir" fetch --quiet origin
+		up=origin/main
+		git -C "$dir" rev-parse --verify --quiet refs/remotes/origin/stable >/dev/null && up=origin/stable
+		git -C "$dir" merge --ff-only --quiet "$up" 2>/dev/null || true
 	else
 		mkdir -p "$(dirname "$dir")"
 		git clone --quiet "$repo" "$dir"
+		if git -C "$dir" rev-parse --verify --quiet refs/remotes/origin/stable >/dev/null; then
+			git -C "$dir" reset --quiet --hard origin/stable
+		fi
 	fi
 fi
 

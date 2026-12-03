@@ -1,5 +1,6 @@
 # 42next
 
+[![CI](https://img.shields.io/github/actions/workflow/status/maxencelobry/42next/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0a1628)](https://github.com/maxencelobry/42next/actions/workflows/ci.yml)
 [![stars](https://img.shields.io/github/stars/maxencelobry/42next?style=flat-square&color=4f9dff&labelColor=0a1628)](https://github.com/maxencelobry/42next/stargazers)
 [![license](https://img.shields.io/badge/license-MIT-4f9dff?style=flat-square&labelColor=0a1628)](LICENSE)
 [![node](https://img.shields.io/badge/node-18%2B-4f9dff?style=flat-square&labelColor=0a1628)](https://nodejs.org/en/download)
@@ -93,7 +94,7 @@ and 42-cli stays available as `42cli`.
 | `42next perf 500 20` | push_swap: benchmark 500 numbers, 20 runs |
 | `42next clean` | delete `__pycache__`, `.mypy_cache`, `.o`, `a.out`... in the project |
 | `42next clean-pc` | free disk space: caches, old versions, trash |
-| `42next update` | get the latest tests now (also automatic, at each launch) |
+| `42next update` | get the latest tests now (also automatic, at each launch: the last version that passed the CI) |
 | `42next help` | show this list |
 
 Menu keys: `↑↓` move, `enter` or `→` select, `1-9` jump, `space` tick, `/` search
@@ -167,6 +168,12 @@ Your folder is never modified: everything runs in a temporary copy.
 A libft without its Makefile or `libft.h` can still test its functions
 (`42next ft_strlen`): 42next builds `libft.a` itself and shows a big
 warning, since the project fails as it is.
+
+Each push runs the [CI](.github/workflows/ci.yml): flake8 and mypy on every
+tester, Python 3.9 to 3.13 and Node 18 to 24, the self-test battery (every
+tester on real projects and with injected bugs) and the install on Linux and
+macOS. When everything passes, the commit goes to the `stable` branch, and
+that is what 42next updates to at launch: a broken commit never reaches you.
 
 For exams, use [42exam.net](https://42exam.net/).
 

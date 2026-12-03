@@ -1,0 +1,20 @@
+# A tag vX.Y.Z makes a GitHub release, with the notes written from the
+# commits since the previous tag.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "42next $GITHUB_REF_NAME" --generate-notes --verify-tag

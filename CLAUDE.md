@@ -6,7 +6,7 @@
 
 - The owner writes in informal French: answer in French. Everything the tool prints, the README and the code comments are in English.
 - Commits: author `mlobry <maxence.lobry@learner.42.tech>` (set in the local git config of the repo, never the owner's personal account), with `Co-Authored-By: Claude <noreply@anthropic.com>`. When a task is finished and checked, commit and push to `main` without asking (the owner asked for this, 2026-11-16).
-- Concrete and direct. No bling: no achievements, animations, stats, fun facts, settings or i18n. A clean interface is fine.
+- Concrete and direct. No bling: no achievements, stats, fun facts, settings or i18n. A clean interface is fine. One exception, asked by the owner (2026-12-03): Moulinette, the cat of the menus (she walks under the list, sits, and says one useful thing: what failed, a key to try), and the menu in the blue of the README badges (#4f9dff) on the terminal's own background, a "LAST RUN" box, a card after each run. Menus only, never during a test; she stays away on small screens, without a TTY, with TERM=dumb or CI; `m` hides her.
 - Zero config. Everything is auto-detected or passed as an argument.
 - No exam mode. The README points to https://42exam.net/ for exams.
 - A check must come from the subject PDF (or the moulinette report). Nothing from memory, evaluation sheets or the internet. If it is not in the subject, it is not a KO.

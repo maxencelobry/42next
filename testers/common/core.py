@@ -19,6 +19,7 @@ The project directory is never written to: everything is built in a copy.
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -359,7 +360,24 @@ class Report:
             print(bold(red(f"RESULT {ok}/{ok + ko}  {ko} failed in: "
                            + ", ".join(self.failed_sections))))
         self._write_failed()
+        self._write_result(ok, ko)
         return 0 if ko == 0 else 1
+
+    def _write_result(self, ok, ko):
+        """NEXT42_RESULT=path: the RESULT line as JSON, for the menu's
+        last-run panel (passed / total, warnings, failed sections)."""
+        path = os.environ.get("NEXT42_RESULT")
+        if not path:
+            return
+        data = {"ok": ok, "total": ok + ko,
+                "warn": sum(s[3] for s in self.sections),
+                "skipped": self.skipped,
+                "failed": list(dict.fromkeys(self.failed_sections))}
+        try:
+            with open(path, "w") as f:
+                json.dump(data, f)
+        except OSError:
+            pass
 
     def _write_failed(self):
         """NEXT42_FAILED=path: failed group ids, one per line, for the menu.

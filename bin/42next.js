@@ -21,16 +21,24 @@ const TRUE = /truecolor|24bit/.test(process.env.COLORTERM || '');
 const rgb = (hex, c256) => (TRUE
   ? `38;2;${parseInt(hex.slice(1, 3), 16)};${parseInt(hex.slice(3, 5), 16)};${parseInt(hex.slice(5, 7), 16)}`
   : `38;5;${c256}`);
-const THEME = { dim: rgb('#8a8a8a', 245), ok: rgb('#4ade80', 78), ko: rgb('#f87171', 203), warn: rgb('#fbbf24', 220) };
+// accent: the blue of the README badges. The terminal keeps its own
+// background: only text (and the selected key) is coloured.
+const THEME = { dim: rgb('#8a8a8a', 245), ok: rgb('#4ade80', 78), ko: rgb('#f87171', 203), warn: rgb('#fbbf24', 220), accent: rgb('#4f9dff', 75) };
 const col = (c) => (s) => (tty ? `\x1b[${c}m${s}\x1b[0m` : String(s));
-const bold = col('1'), dim = col(THEME.dim), green = col(THEME.ok), red = col(THEME.ko), yellow = col(THEME.warn);
+const bold = col('1'), dim = col(THEME.dim), green = col(THEME.ok), red = col(THEME.ko), yellow = col(THEME.warn), blue = col(THEME.accent);
+// a key in a badge: the selected one dark on blue
+const ON_BLUE = `${TRUE ? '48;2;79;157;255' : '48;5;75'};${TRUE ? '38;2;10;22;40' : '38;5;17'};1`;
+const badge = (txt, on) => (on ? col(ON_BLUE)(` ${txt} `) : dim(` ${txt} `));
 
 // ---------------------------------------------------------------- helpers
 
 const exists = (...p) => fs.existsSync(path.join(...p));
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const ls = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
-const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
+// regular files only (a named pipe would block the open), at most 4 MB
+const read = (p) => {
+  try { const st = fs.statSync(p); return st.isFile() && st.size <= 4 << 20 ? fs.readFileSync(p, 'utf8') : ''; } catch { return ''; }
+};
 const subdirs = (d) => ls(d).filter((n) => !n.startsWith('.') && n !== 'node_modules' && isDir(path.join(d, n))).map((n) => path.join(d, n));
 const short = (p) => (p.startsWith(HOME) ? '~' + p.slice(HOME.length) : p);
 // git in `dir`: a missing git gives status null and empty output, never a throw
@@ -346,10 +354,15 @@ function lastJob(dir) {
   try { return JSON.parse(read(LAST))[dir] || null; } catch { return null; }
 }
 // failed: the group ids that failed in that job, null when the tester could not tell
-function saveJob(dir, job, failed) {
+// result: the tester's RESULT line { ok, total, warn, skipped, failed } and
+// when (at); the one before it is kept as prev (the menu shows the change)
+function saveJob(dir, job, failed, result) {
   let all = {};
   try { all = JSON.parse(read(LAST)); } catch { /* first one */ }
-  all[dir] = { only: job.only, extra: job.extra, commit: !!job.commit, ...(failed !== undefined ? { failed } : {}) };
+  const old = all[dir] || {};
+  const res = result ? { result: { ...result, at: Date.now() }, ...(old.result ? { prev: old.result } : {}) }
+    : { ...(old.result ? { result: old.result } : {}), ...(old.prev ? { prev: old.prev } : {}) };
+  all[dir] = { only: job.only, extra: job.extra, commit: !!job.commit, ...(failed !== undefined ? { failed } : {}), ...res };
   try { fs.mkdirSync(path.dirname(LAST), { recursive: true }); fs.writeFileSync(LAST, JSON.stringify(all)); } catch { /* read-only home */ }
 }
 
@@ -385,7 +398,8 @@ const inGit = (dir) => gitIn(dir, ['rev-parse', '--is-inside-work-tree']).stdout
 function runJob(p, job, menu = true) {
   saveJob(p.dir, job);
   const out = path.join(os.tmpdir(), `42next-failed-${process.pid}`);
-  const env = { NEXT42_FAILED: out };
+  const resFile = path.join(os.tmpdir(), `42next-result-${process.pid}`);
+  const env = { NEXT42_FAILED: out, NEXT42_RESULT: resFile };
   let target = p, exp = null;
   if (job.commit) {
     exp = exportCommit(p.dir);
@@ -398,17 +412,19 @@ function runJob(p, job, menu = true) {
     env.NEXT42_PROJECT_LABEL = `${short(p.dir)}  @ ${exp.head.split(' ')[0]}`;
   }
   if (menu) console.log(dim(' ctrl-c stops the test and brings you back'));
-  try { fs.rmSync(out, { force: true }); } catch { /* nothing */ }
+  try { fs.rmSync(out, { force: true }); fs.rmSync(resFile, { force: true }); } catch { /* nothing */ }
   const status = runTester(target, job.only, [...job.extra, ...(job.keep ? ['--keep'] : [])], env);
   if (exp) fs.rmSync(exp.tmp, { recursive: true, force: true });
-  let failed = null;
+  let failed = null, result = null;
   try {
     const lines = read(out).split('\n').filter(Boolean);
     failed = fs.existsSync(out) && !lines.includes('*') ? lines : null;
     fs.rmSync(out, { force: true });
   } catch { /* no result file */ }
-  if (status !== 130) saveJob(p.dir, job, status === 0 ? [] : failed);
-  return { status, failed };
+  try { result = JSON.parse(read(resFile)); fs.rmSync(resFile, { force: true }); } catch { /* the tester stopped early */ }
+  const prev = (lastJob(p.dir) || {}).result || null;
+  if (status !== 130) saveJob(p.dir, job, status === 0 ? [] : failed, result);
+  return { status, failed, result, prev };
 }
 
 // Files whose change re-runs the tests in watch mode.
@@ -516,19 +532,113 @@ function key() {
   });
 }
 
-// One screen, no frame:
-//    42next · libft · C
-//    ~/…/cc/libft
+// ---------------------------------------------------------------- Moulinette
 //
-//    SECTION
-//    ▸ 1  Label       hint
+// Moulinette, the cat of the menus (the owner, 2026-12-03). She walks along
+// a line under the menu, sits, blinks, and says one useful thing while she
+// sits (the last result, a key to try). Menus only: never during a test.
+// She stays away when the screen is small, not a terminal, TERM=dumb or CI.
+// m hides her (remembered in ~/.cache/42next-cat-off).
+const CAT_OFF = path.join(HOME, '.cache', '42next-cat-off');
+const CAT_W = 9;
+const cat = { x: 4, dir: 1, f: 0, sit: 0, blink: 0, tick: 0, steps: [] };
+const catHidden = () => exists(CAT_OFF);
+function toggleCat() {
+  try { if (catHidden()) fs.rmSync(CAT_OFF); else { fs.mkdirSync(path.dirname(CAT_OFF), { recursive: true }); fs.writeFileSync(CAT_OFF, ''); } } catch { /* read-only home */ }
+}
+const catRoom = () => tty && process.stdin.isTTY && !process.env.CI && process.env.TERM !== 'dumb'
+  && (process.stdout.rows || 0) >= 24 && (process.stdout.columns || 0) >= 64;
+function catStep(maxX) {
+  const c = cat;
+  c.tick++;
+  c.blink = Math.random() < 0.04 ? 3 : Math.max(0, c.blink - 1);
+  if (c.sit > 0) { c.sit--; return; }
+  c.x += c.dir;
+  if (c.x >= maxX) { c.x = maxX; c.dir = -1; }
+  if (c.x <= 0) { c.x = 0; c.dir = 1; }
+  c.f = (c.f + 1) % 2;
+  if (c.tick % 3 === 0) c.steps = [...c.steps, c.x + (c.dir > 0 ? 2 : 6)].slice(-5);
+  if (Math.random() < 0.03) c.sit = 30;
+}
+// her 3 lines (CAT_W wide), facing her way, sitting or walking
+function catLines(face) {
+  const c = cat;
+  const eyes = face || (c.blink > 0 ? '-.-' : c.sit > 0 ? 'u.u' : 'o.o');
+  if (c.sit > 0 || face) return [' /\\_/\\   ', `( ${eyes} )  `, face ? ' > ^ <   ' : ' (   )~  '];
+  const legs = c.f ? ' /   \\ ' : ' |   | ';
+  return c.dir > 0 ? [' /\\_/\\   ', `( ${eyes} )~ `, `${legs}  `] : ['  /\\_/\\  ', `~( ${eyes} ) `, ` ${legs} `];
+}
+// the 4 screen lines of her strip: 3 for her (and what she says), 1 floor
+function catStrip(W, talk) {
+  const maxX = Math.max(0, W - CAT_W - 1);
+  if (cat.x > maxX) cat.x = maxX;
+  const pad = ' '.repeat(cat.x);
+  const body = catLines();
+  const say = cat.sit > 0 && talk.length ? talk[Math.floor(cat.tick / 90) % talk.length] : '';
+  const lines = body.map((l, k) => {
+    let s = pad + l;
+    if (k === 1 && say) {
+      const room = W - s.length - 2;
+      if (room >= 12) s += dim('“' + fit(say, room - 2) + '”');
+    }
+    return s;
+  });
+  const steps = new Set(cat.steps);
+  let floor = '';
+  for (let k = 0; k < W; k++) floor += steps.has(k) ? '∴' : '─';
+  return [...lines, dim(floor)];
+}
+
+// ---------------------------------------------------------------- one screen
 //
-//    ↑↓ move   enter run   q back
-// items: { label, hint, value } to select, { section } for a heading,
-// { gap: true } for an empty line. Returns the value, or null on q / Esc.
-// multi: space ticks, enter returns the ticked values (or the current one).
-// state: { pos } keeps the cursor where it was when you come back.
-async function select({ title, sub = '', tag = '', items, multi = false, enter = 'select', back = 'back', state = {} }) {
+//    █  █ ▀▀▀█ █▀▀▄ █▀▀█ ▀▄ ▄▀ ▄█▄   libft
+//    ▀▀▀█ █▀▀▀ █  █ █▀▀▀  ▄▀▄   █    C · ~/…/cc/libft
+//       ▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀   ▀  ▀▀
+//
+//    TEST                                 ╭──────────────────╮
+//     1  Run again        everything      │ LAST RUN · 4 min │
+//     2  Only the failed  ft_split        │ 312 / 328        │
+//                                         ╰──────────────────╯
+//     /\_/\
+//    ( o.o )~      Moulinette walks on the line below
+//     |   |
+//    ────∴───────────────────────────────────────────────────
+//    ↑↓ move   enter run   1-9 jump   q back   m cat
+const BANNER = ['█  █ ▀▀▀█ █▀▀▄ █▀▀█ ▀▄ ▄▀ ▄█▄', '▀▀▀█ █▀▀▀ █  █ █▀▀▀  ▄▀▄   █ ', '   ▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀   ▀  ▀▀'];
+const vlen = (s) => [...strip(s)].length;
+const padTo = (s, n) => s + ' '.repeat(Math.max(0, n - vlen(s)));
+// a box around lines: ╭ title ──╮ │ line │ ╰──╯ (W wide)
+function box(title, lines, W) {
+  const inner = W - 4;
+  const t = ` ${title} `;
+  return [
+    dim('╭─') + blue(t) + dim('─'.repeat(Math.max(0, W - 3 - t.length)) + '╮'),
+    ...lines.map((l) => dim('│ ') + padTo(fitColored(l, inner), inner) + dim(' │')),
+    dim('╰' + '─'.repeat(W - 2) + '╯'),
+  ];
+}
+// cut a coloured line to n visible characters (keeps the colours)
+function fitColored(s, n) {
+  if (vlen(s) <= n) return s;
+  let out = '', seen = 0;
+  for (const part of String(s).split(/(\x1b\[[0-9;]*m)/)) {
+    if (/^\x1b\[/.test(part)) { out += part; continue; }
+    const chars = [...part];
+    const take = Math.max(0, Math.min(chars.length, n - 1 - seen));
+    out += chars.slice(0, take).join('');
+    seen += take;
+    if (seen >= n - 1) { out += '…'; break; }
+  }
+  return out + '\x1b[0m';
+}
+
+// One screen. items: { label, hint, value } to select, { section } for a
+// heading, { gap: true } for an empty line. Returns the value, or null on
+// q / Esc. multi: space ticks, enter returns the ticked values (or the
+// current one). state: { pos } keeps the cursor where it was when you come
+// back. panel: lines shown in a box on the right ("LAST RUN"), when there is
+// room. talk: what Moulinette says when she sits.
+async function select({ title, sub = '', tag = '', items, multi = false, enter = 'select', back = 'back', state = {}, panel = null, talk = [] }) {
   const pick = items.map((it, n) => (it.value !== undefined ? n : -1)).filter((n) => n >= 0);
   if (!pick.length) {
     console.log(dim('\n nothing to test'));
@@ -536,51 +646,93 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     return null;
   }
   if (!process.stdin.isTTY) { const v = await lineSelect(title, items); return multi && v !== null ? [v] : v; }
-  const I = Math.max(40, Math.min(process.stdout.columns || 80, 78)) - 2;
-  const row = (txt = '') => ' ' + txt;
-  const labelW = Math.min(Math.max(...pick.map((n) => items[n].label.length)) + 2, Math.floor(I / 2));
   // the screen lines of the list, a heading gets an empty line above it
   const lines = [];
   items.forEach((it, n) => {
     if (it.section !== undefined && lines.length) lines.push({ blank: true });
     lines.push(it.gap ? { blank: true } : { n });
   });
-  const head = ['42next', title, tag].filter(Boolean);
   let i = Math.min(state.pos || 0, pick.length - 1);
   const on = new Set();
   if (tty) process.stdout.write('\x1b[?25l');
-  for (;;) {
+  let size = '', catRow = 0, W = 0;
+  // the whole screen; catRow: the screen row of Moulinette's first line
+  const paint = () => {
+    W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
+    const rows = process.stdout.rows || 30;
+    size = `${process.stdout.columns}x${process.stdout.rows}`;
+    const withCat = catRoom() && !catHidden();
+    const big = rows >= (withCat ? 28 : 22) && W >= 62;
+    const row = (txt = '') => ' ' + txt;
+    const out = [''];
+    // header: the banner and the title beside it, or one line
+    const name = [title, tag].filter(Boolean);
+    if (big) {
+      const where = sub ? (name.length > 1 ? `${name.slice(1).join(' · ')} · ` : '') + fitPath(sub, Math.max(10, W - 40)) : name.slice(1).join(' · ');
+      const side = [bold(fit(name[0] || '', W - 34)), dim(fit(where, W - 34)), ''];
+      BANNER.forEach((b, k) => out.push(row(blue(b) + '   ' + side[k])));
+    } else {
+      out.push(row(blue(bold('42next')) + dim(' / ') + bold(fit(name.join(' · '), W - 10))));
+      if (sub) out.push(row(dim(fitPath(sub, W))));
+    }
+    out.push('');
+    // the list, and the panel on its right when there is room
+    const panelW = panel && W >= 86 ? 34 : 0;
+    const listW = W - (panelW ? panelW + 3 : 0);
+    const labelW = Math.min(Math.max(...pick.map((n) => items[n].label.length)) + 2, Math.floor(listW / 2));
+    // below the list: an empty line, Moulinette's 4 lines, the keys
+    const fixed = out.length + 2 + (withCat ? 4 : 0);
+    const avail = Math.max(5, rows - fixed);
     const cur = pick[i];
-    const keys = ['↑↓ move', ...(multi ? ['space tick', 'a all'] : []), `enter ${enter}`, ...(multi ? [] : ['1-9 jump']), `q ${back}`];
-    const foot = keys.join('   ') + (multi && on.size ? `   ${on.size} ticked` : '');
-    const fixed = 5 + (sub ? 1 : 0);
-    const avail = Math.max(5, (process.stdout.rows || 30) - fixed - 1);
     const at = lines.findIndex((l) => l.n === cur);
     const start = lines.length <= avail ? 0 : Math.max(0, Math.min(at - Math.floor(avail / 2), lines.length - avail));
     const shown = lines.slice(start, start + avail);
-    const out = ['', row(fit(head.join(' · '), I).split(' · ').map((h, k) => (k === 1 ? bold(h) : dim(h))).join(dim(' · ')))];
-    if (sub) out.push(row(dim(fitPath(sub, I))));
-    out.push('');
-    shown.forEach((l, k) => {
-      if (k === 0 && start > 0) return out.push(row(dim('  ↑ more')));
-      if (k === shown.length - 1 && start + avail < lines.length) return out.push(row(dim('  ↓ more')));
-      if (l.blank) return out.push('');
+    const left = shown.map((l, k) => {
+      if (k === 0 && start > 0) return dim('   ↑ more');
+      if (k === shown.length - 1 && start + avail < lines.length) return dim('   ↓ more');
+      if (l.blank) return '';
       const it = items[l.n];
-      if (it.section !== undefined) return out.push(row(dim(it.section.toUpperCase())));
+      if (it.section !== undefined) return dim(it.section.toUpperCase());
       const pos = pick.indexOf(l.n);
       const sel = l.n === cur;
-      const mark = multi ? (on.has(pos) ? '◉ ' : '○ ') : (pos < 9 ? `${pos + 1} ` : '  ');
+      const mark = multi ? (on.has(pos) ? '◉' : '○') : (pos < 9 ? `${pos + 1}` : ' ');
+      const b = multi && on.has(pos) && !sel ? green(` ${mark} `) : badge(mark, sel);
       const label = fit(it.label, labelW - 2).padEnd(labelW);
-      const room = I - 5 - labelW;
+      const room = listW - 5 - labelW;
       const hint = it.hint && room >= 6 ? fit(it.hint, room) : '';
-      const m = multi && on.has(pos) ? green(mark) : dim(mark);
-      out.push(row(`${sel ? bold('▸') : ' '} ${m} ${sel ? bold(label) : label}${hint ? dim(hint) : ''}`));
+      return `${b} ${sel ? bold(label) : label}${hint ? dim(hint) : ''}`;
     });
-    out.push('', row(dim(fit(foot, I))));
-    process.stdout.write(CLEAR + out.join('\n') + '\n');
+    const right = panelW ? box(panel.title, panel.lines, panelW) : [];
+    const height = Math.max(left.length, right.length);
+    for (let k = 0; k < height; k++) out.push(row(panelW ? padTo(left[k] || '', listW) + '   ' + (right[k] || '') : left[k] || ''));
+    // Moulinette, then the keys: towards the bottom of the window, but
+    // never far from the list
+    out.push('');
+    const bottom = Math.min(rows - 1 - (withCat ? 4 : 0), out.length + 5);
+    while (out.length < bottom) out.push('');
+    catRow = withCat ? out.length + 1 : 0;
+    if (withCat) catStrip(W, talk).forEach((l) => out.push(row(l)));
+    const keys = [['↑↓', 'move'], ...(multi ? [['space', 'tick'], ['a', 'all']] : []), ['enter', enter], ...(multi ? [] : [['1-9', 'jump']]), ['q', back], ...(catRoom() ? [['m', 'cat']] : [])];
+    const foot = keys.map(([kk, what]) => `${bold(kk)} ${dim(what)}`).join('   ') + (multi && on.size ? dim(`   ${on.size} ticked`) : '');
+    out.push(row(fitColored(foot, W)));
+    process.stdout.write(CLEAR + out.join('\n'));
+  };
+  // her strip only, in place (the rest of the screen does not move)
+  const paintCat = () => {
+    if (`${process.stdout.columns}x${process.stdout.rows}` !== size) return paint();
+    if (!catRow) return;
+    catStep(Math.max(0, W - CAT_W - 1));
+    const strip4 = catStrip(W, talk);
+    process.stdout.write(strip4.map((l, k) => `\x1b[${catRow + k};1H\x1b[2K ${l}`).join(''));
+  };
+  for (;;) {
+    paint();
+    const timer = catRow ? setInterval(paintCat, 170) : null;
     const k = await key();
+    if (timer) clearInterval(timer);
     if (k === '\x03') { process.stdout.write('\n'); process.exit(130); }
     state.pos = i;
+    if (k === 'm' && catRoom()) { toggleCat(); continue; }
     // q, Esc, ← or backspace: back. →: same as enter.
     if (k === 'q' || k === '\x1b' || k === '\x1b[D' || k === '\x7f' || k === '\b') { process.stdout.write(CLEAR); return null; }
     if (k === '\x1b[A' || k === 'k') i = (i - 1 + pick.length) % pick.length;
@@ -589,6 +741,7 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     else if (multi && k === 'a') { if (on.size === pick.length) on.clear(); else pick.forEach((_, n) => on.add(n)); }
     else if (k === '\r' || k === '\n' || k === '\x1b[C') {
       process.stdout.write(CLEAR);
+      const cur = pick[i];
       return multi ? (on.size ? [...on].sort((a, b) => a - b).map((n) => items[pick[n]].value) : [items[cur].value]) : items[cur].value;
     } else if (!multi && /^[1-9]$/.test(k) && +k <= pick.length) { state.pos = +k - 1; process.stdout.write(CLEAR); return items[pick[+k - 1]].value; }
   }
@@ -636,9 +789,77 @@ async function pause() {
   return 'menu';
 }
 
+const ago = (t) => {
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+};
+// ███████░ passed / failed, n wide
+function scoreBar(r, n) {
+  const ko = r.total - r.ok;
+  const g = r.total ? Math.round((n * r.ok) / r.total) : 0;
+  const okW = ko ? Math.min(g, n - 1) : n;
+  return green('█'.repeat(okW)) + red('█'.repeat(n - okW));
+}
+// "before 310 · +2" when the same tests ran before
+const scoreDiff = (r, prev) => {
+  if (!prev || prev.total !== r.total || prev.ok === r.ok) return '';
+  const d = r.ok - prev.ok;
+  return dim(`before ${prev.ok} · `) + (d > 0 ? green(`+${d}`) : red(String(d)));
+};
+// The LAST RUN box of a project menu.
+function lastPanel(last) {
+  const r = last && last.result;
+  if (!r) return { title: 'LAST RUN', lines: [dim('nothing run here yet'), '', `${bold('enter')} ${dim('tests everything')}`] };
+  const ko = r.total - r.ok;
+  const lines = [`${bold(String(r.ok))} ${dim('/ ' + r.total)}   ${scoreDiff(r, last.prev)}`, scoreBar(r, 28)];
+  if (ko) r.failed.slice(0, 4).forEach((f) => lines.push(red('✘ ' + f)));
+  if (r.failed.length > 4) lines.push(red(`  +${r.failed.length - 4} more`));
+  if (!ko) lines.push(green('✔ all checks passed'));
+  if (r.warn) lines.push(yellow(`! ${r.warn} warning${r.warn > 1 ? 's' : ''}`));
+  if (r.skipped) lines.push(yellow(`- ${r.skipped} not tested`));
+  return { title: `LAST RUN · ${ago(r.at)}`, lines };
+}
+// What Moulinette says in a project menu.
+function projectTalk(last) {
+  const r = last && last.result;
+  const watch = 'Watch mode: I test again each time you save.';
+  if (!r) return ["Hi, I'm Moulinette.", 'Enter tests everything.', watch];
+  if (r.total - r.ok) {
+    const n = r.failed.length;
+    return [`${n} part${n > 1 ? 's' : ''} to fix: ${r.failed.slice(0, 3).join(', ')}.`, `"Only the ${n} failed" tests just ${n > 1 ? 'those' : 'that one'}.`, watch];
+  }
+  return ['All green last time.', '"Test the last commit" checks what git has.', watch];
+}
+
+// After a run: a short card (score, what failed, Moulinette), then the keys.
+function resultCard(res) {
+  const r = res.result;
+  if (!r || !tty) return;
+  const W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
+  const ko = r.total - r.ok;
+  const score = `${bold(ko ? red(String(r.ok)) : green(String(r.ok)))} ${dim('/ ' + r.total)}   ${scoreBar(r, Math.max(10, Math.min(30, W - 36)))}`;
+  const lines = [score];
+  if (ko) lines.push(red(`${ko} failed in ${r.failed.join(', ')}`));
+  else lines.push(r.skipped ? yellow(`no failure, ${r.skipped} not tested`) : green('all checks passed'));
+  const more = [r.warn ? yellow(`${r.warn} warning${r.warn > 1 ? 's' : ''}`) : '', scoreDiff(r, res.prev)].filter(Boolean);
+  if (more.length) lines.push(more.join(dim('   ')));
+  const out = ['', ...box('THIS RUN', lines, Math.min(W, 64)).map((l) => ' ' + l)];
+  if (catRoom() && !catHidden()) {
+    const face = ko ? 'o.O' : r.skipped ? '-.-' : '^.^';
+    const say = ko ? `${r.failed.length === 1 ? 'One part' : `${r.failed.length} parts`} to fix. f tests only ${r.failed.length === 1 ? 'that one' : 'those'}.`
+      : r.skipped ? 'No failure, but some parts were not tested.' : 'All green. Commit it and push.';
+    catLines(face).forEach((l, k) => out.push(' ' + l + (k === 1 ? ' ' + dim('“' + say + '”') : '')));
+  }
+  console.log(out.join('\n'));
+}
+
 // After a run: what next. Returns 'menu', 'pick', or the next job to run.
 async function afterRun(p, job, res) {
   if (!process.stdin.isTTY) return 'menu';
+  resultCard(res);
   const failed = res.failed && res.failed.length ? res.failed : null;
   const keys = [['r', 'run again']];
   if (failed) keys.push(['f', `only the ${failed.length} failed part${failed.length > 1 ? 's' : ''}`]);
@@ -646,7 +867,7 @@ async function afterRun(p, job, res) {
   if (!job.commit) keys.push(['w', 'watch: run again on save']);
   if (p.kind === 'c') keys.push(['k', 'keep the build folder']);
   keys.push(['enter', 'back'], ['q', 'quit']);
-  const txt = keys.map(([k, what]) => `${bold(k)} ${dim(what)}`);
+  const txt = keys.map(([k, what]) => `${blue(bold(k))} ${dim(what)}`);
   const half = Math.ceil(txt.length / 2);
   process.stdout.write(`\n ${txt.slice(0, half).join('   ')}\n ${txt.slice(half).join('   ')} `);
   for (;;) {
@@ -712,6 +933,10 @@ async function projectMenu(p) {
     const items = [{ section: 'Test' }];
     const last = lastJob(p.dir);
     if (last) items.push({ label: 'Run again', hint: jobText(last), value: ['job', last] });
+    if (last && Array.isArray(last.failed) && last.failed.length) {
+      const n = last.failed.length;
+      items.push({ label: `Only the ${n} failed`, hint: last.failed.join(', '), value: ['job', job(last.failed, last.extra, { commit: last.commit })] });
+    }
     if (p.current) {
       const ex = p.spec.exercises.find((e) => e.id === p.current);
       items.push({ label: `Test ${p.current}`, hint: `you are here · ${ex.file}`, value: ['job', job([p.current])] });
@@ -727,7 +952,7 @@ async function projectMenu(p) {
     items.push({ label: 'Clean the project', hint: p.kind === 'py' ? '__pycache__, .mypy_cache' : '.o, a.out, core files', value: ['clean'] });
     items.push({ gap: true }, { label: 'Back', hint: 'all projects, another folder', value: ['back'] });
 
-    const c = next === 'pick' ? ['pick'] : await select({ title: p.name, sub: short(p.dir), tag, items, enter: 'run', state: menuState });
+    const c = next === 'pick' ? ['pick'] : await select({ title: p.name, sub: short(p.dir), tag, items, enter: 'run', state: menuState, panel: lastPanel(last), talk: projectTalk(last) });
     next = null;
     if (!c || c[0] === 'back') return;
     if (c[0] === 'job') next = await run(p, c[1]);
@@ -771,7 +996,9 @@ async function mainMenu(start) {
     items.push({ label: 'Clean this computer', hint: 'caches, trash, old versions', value: ['pc'] });
     items.push({ gap: true }, { label: 'Quit', value: ['quit'] });
     const title = found.length ? `${found.length} project${found.length > 1 ? 's' : ''} found` : 'No 42 project found here';
-    const c = await select({ title, sub: short(dir), items, enter: 'open', back: 'quit', state: mainState });
+    const talk = found.length ? ["Hi, I'm Moulinette.", 'Enter opens a project.', 'I only walk in the menus, never during a test.']
+      : ['No project here. "Open another folder"?', "Hi, I'm Moulinette."];
+    const c = await select({ title, sub: short(dir), items, enter: 'open', back: 'quit', state: mainState, talk });
     if (!c || c[0] === 'quit') return;
     if (c[0] === 'proj') await projectMenu(c[1]);
     else if (c[0] === 'pc') await cleanPc();

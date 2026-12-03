@@ -47,6 +47,10 @@ The owner wants the tool as fast as possible, with the same results. How the tes
 - The owner's projects are on a Windows disk read through WSL (`/mnt/c`), where every file read and git command is slow: read the files from the workspace copy, not from the project; make a second copy from the first (`core.Workspace(..., source=ws)`); run git once (or several git commands at the same time).
 - Ctrl-C must still stop at once: a flag that keeps new programs from starting (A-Maze-ing kills its pty programs, they are in their own session).
 
+## CI/CD (2026-12-03, asked by the owner)
+
+`.github/workflows/ci.yml` runs on every push: lint, Python 3.9 / 3.13 and Node 18 / 24, the battery, install.sh on Ubuntu and macOS. When all of it passes on main, the commit is pushed to the `stable` branch, and installs update to `origin/stable` (`update()` in bin/42next.js, install.sh). After a push, check the run (`gh run list`): a red run means nobody gets the commit. `release.yml` makes a GitHub release for a `vX.Y.Z` tag.
+
 ## Checks before a commit
 
 `flake8 testers dev`, `mypy --cache-dir /tmp/x --ignore-missing-imports <file>` on each run.py, `node --check bin/42next.js`, `bash -n` on the shell scripts. Then the battery, in WSL or Linux (about 3 min, 2 of them for the "gnl hang everywhere" case):

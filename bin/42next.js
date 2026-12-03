@@ -1030,15 +1030,12 @@ async function mainMenu(start) {
 
 // ---------------------------------------------------------------- update
 
-// Pulls the latest tests from GitHub. Automatic once a day, silent when there
-// is no network, never touches a checkout with local changes.
+// Pulls the latest tests from GitHub at each launch (the owner, 2026-12-03:
+// about 0.4 s when there is nothing new), silent when there is no network or
+// it is slow, never touches a checkout with local changes. After an update,
+// the new version runs the command.
 function update(force = false) {
   if (!exists(ROOT, '.git') || process.env.NEXT_NO_UPDATE) return;
-  const stamp = path.join(HOME, '.cache', '42next-last-update');
-  let last = 0;
-  try { last = fs.statSync(stamp).mtimeMs; } catch { /* first run */ }
-  if (!force && Date.now() - last < 24 * 3600 * 1000) return;
-  try { fs.mkdirSync(path.dirname(stamp), { recursive: true }); fs.writeFileSync(stamp, ''); } catch { /* read-only home */ }
   removeStaleLocks(path.join(ROOT, '.git'));
   const git = (...a) => gitIn(ROOT, a);
   const st = git('status', '--porcelain', '--untracked-files=no');
@@ -1049,7 +1046,7 @@ function update(force = false) {
   }
   if (force) console.log(dim('checking for updates...'));
   // only the fetch needs the network, so only the fetch gets a short timeout
-  if (gitIn(ROOT, ['fetch', '--quiet', 'origin'], { timeout: 4000 }).status !== 0) { if (force) console.log(yellow('no network: update skipped')); return; }
+  if (gitIn(ROOT, ['fetch', '--quiet', 'origin'], { timeout: force ? 15000 : 2000 }).status !== 0) { if (force) console.log(yellow('no network: update skipped')); return; }
   // a detached HEAD or a branch with no upstream never updates: put the
   // install back on main, following origin/main (the tree is clean)
   if (git('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim() === 'HEAD') {
@@ -1068,7 +1065,13 @@ function update(force = false) {
     console.log(green(`42next updated (${behind} new commit${behind === '1' ? '' : 's'}): `) + dim(git('log', '-1', '--format=%s').stdout.trim()));
     // this process still runs the old code: let the new one finish the
     // install now (shortcuts, folder move), not at the next command
-    spawnSync(process.execPath, [path.join(ROOT, 'bin', '42next.js'), '--post-update'], { stdio: 'inherit', env: { ...process.env, NEXT_NO_UPDATE: '1' } });
+    const fresh = { stdio: 'inherit', env: { ...process.env, NEXT_NO_UPDATE: '1' } };
+    spawnSync(process.execPath, [path.join(ROOT, 'bin', '42next.js'), '--post-update'], fresh);
+    // and the command you typed, by the new code (its new menu, new testers)
+    if (!force) {
+      const again = spawnSync(process.execPath, [path.join(ROOT, 'bin', '42next.js'), ...process.argv.slice(2)], fresh);
+      process.exit(again.status ?? 0);
+    }
   } else if (force) console.log(red('update failed: ') + (r.stderr || '').trim());
 }
 
@@ -1166,7 +1169,7 @@ Shorter: 42n (and 42 when no other tool uses that name) is the same command.
   42next perf 500 20       push_swap: benchmark 500 numbers, 20 runs
   42next clean             clean the project (__pycache__, .mypy_cache, .o...)
   42next clean-pc          clean caches on this computer
-  42next update            get the latest tests now (also automatic, once a day)
+  42next update            get the latest tests now (also automatic, at each launch)
 
   Options go to the tester: --verbose (passing checks too), --keep (keep the
   build folder), --quick, --no-color. Example: 42next ft_split --verbose

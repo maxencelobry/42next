@@ -93,7 +93,7 @@ and 42-cli stays available as `42cli`.
 | `42next perf 500 20` | push_swap: benchmark 500 numbers, 20 runs |
 | `42next clean` | delete `__pycache__`, `.mypy_cache`, `.o`, `a.out`... in the project |
 | `42next clean-pc` | free disk space: caches, old versions, trash |
-| `42next update` | get the latest tests now (also automatic, once a day) |
+| `42next update` | get the latest tests now (also automatic, at each launch) |
 | `42next help` | show this list |
 
 Menu keys: `↑↓` move, `enter` or `→` select, `1-9` jump, `space` tick, `q` or `←` back.

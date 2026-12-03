@@ -1196,8 +1196,13 @@ function update(force = false) {
     return;
   }
   if (force) console.log(dim('checking for updates...'));
+  // at launch: one line while it checks, wiped once it is done
+  const shown = !force && tty;
+  if (shown) process.stdout.write(dim(' checking for updates…'));
   // only the fetch needs the network, so only the fetch gets a short timeout
-  if (gitIn(ROOT, ['fetch', '--quiet', 'origin'], { timeout: force ? 15000 : 2000 }).status !== 0) { if (force) console.log(yellow('no network: update skipped')); return; }
+  const fetched = gitIn(ROOT, ['fetch', '--quiet', 'origin'], { timeout: force ? 15000 : 2000 }).status === 0;
+  if (shown) process.stdout.write('\r\x1b[K');
+  if (!fetched) { if (force) console.log(yellow('no network: update skipped')); return; }
   // a detached HEAD or a branch with no upstream never updates: put the
   // install back on main, following origin/main (the tree is clean)
   if (git('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim() === 'HEAD') {

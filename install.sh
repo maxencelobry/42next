@@ -65,9 +65,18 @@ fi
 mkdir -p "$bin"
 chmod +x "$dir/bin/42next.js" "$dir/bin/clean-pc.sh"
 ln -sf "$dir/bin/42next.js" "$bin/42next"
-# shortcuts: 42n always, 42 unless another tool (42-cli...) already has it
+# shortcuts: 42n always, and 42. When 42-cli has 42, it keeps its own
+# 42cli name (made here if missing) and 42 opens 42next.
 ln -sf "$dir/bin/42next.js" "$bin/42n"
 short="42n"
+cli="$(readlink "$bin/42" 2>/dev/null || true)"
+case "$cli" in
+	*/42-cli/*)
+		[ -e "$bin/42cli" ] || [ -L "$bin/42cli" ] || ln -s "$cli" "$bin/42cli"
+		ln -sf "$dir/bin/42next.js" "$bin/42"
+		echo "42 now opens 42next; 42-cli stays available as 42cli"
+		;;
+esac
 if [ "$(readlink "$bin/42" 2>/dev/null)" = "$dir/bin/42next.js" ]; then
 	short="42n or 42"
 elif [ ! -e "$bin/42" ] && [ ! -L "$bin/42" ] && ! command -v 42 >/dev/null 2>&1; then

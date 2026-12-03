@@ -67,8 +67,9 @@ rm -rf ~/.local/share/42next ~/.cache/42next-*
 
 Run it in your project folder, in `ex3/`, or in a parent folder.
 
-Shorter: `42n` is the same command, and `42` too when no other tool (like
-42-cli) already uses that name.
+Shorter: `42n` and `42` are the same command. With
+[42-cli](https://github.com/brunogo25/42-cli) installed, `42` opens 42next
+and 42-cli stays available as `42cli`.
 
 <details>
 <summary><b>All commands</b></summary>

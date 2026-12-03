@@ -866,6 +866,20 @@ function shortcuts() {
   let target;
   try { target = fs.readlinkSync(main); } catch { return; }
   const onPath = (n) => (process.env.PATH || '').split(path.delimiter).some((d) => d && exists(d, n));
+  // 42-cli links 42 again on each of its updates: 42 goes back to 42next,
+  // 42-cli keeps its own 42cli name
+  const short42 = path.join(bin, '42');
+  let cli = '';
+  try { cli = fs.readlinkSync(short42); } catch { /* not a link */ }
+  if (/[\\/]42-cli[\\/]/.test(cli)) {
+    try {
+      const alias = path.join(bin, '42cli');
+      try { fs.lstatSync(alias); } catch { fs.symlinkSync(cli, alias); }
+      fs.unlinkSync(short42);
+      fs.symlinkSync(target, short42);
+      console.log(dim('42 opens 42next again; 42-cli stays available as 42cli'));
+    } catch { /* read-only */ }
+  }
   for (const name of ['42n', '42']) {
     const p = path.join(bin, name);
     try { fs.lstatSync(p); continue; } catch { /* free */ }

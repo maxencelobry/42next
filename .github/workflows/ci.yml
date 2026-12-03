@@ -96,23 +96,11 @@ jobs:
           sudo apt-get install -yq valgrind build-essential
           pipx install norminette
           pip install flake8 mypy
-      # The owner's projects (a private repository) are cloned when the
-      # deploy key is set; without it, only the cases that need no sample
-      # project run (the rest are skipped, not failed).
-      - name: sample projects
-        env:
-          KEY: ${{ secrets.PROJECTS_DEPLOY_KEY }}
-        run: |
-          mkdir -p "$HOME/projects"
-          if [ -n "$KEY" ]; then
-            mkdir -p ~/.ssh && printf '%s\n' "$KEY" > ~/.ssh/projects && chmod 600 ~/.ssh/projects
-            GIT_SSH_COMMAND="ssh -i ~/.ssh/projects -o StrictHostKeyChecking=accept-new" \
-              git clone -q --depth 1 git@github.com:maxencelobry/42mlobry.git "$HOME/projects/42mlobry"
-          else
-            echo "::notice::no PROJECTS_DEPLOY_KEY: the cases that need the sample projects are skipped"
-          fi
+      # No student project here (the logs of a public repository are
+      # public): the cases that need one are skipped, the full battery runs
+      # on the owner's machine before each push.
       - name: battery
-        run: python3 -I dev/battery.py "$HOME/projects" 2>&1 | tee battery.log
+        run: mkdir -p "$HOME/none" && python3 -I dev/battery.py "$HOME/none" 2>&1 | tee battery.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

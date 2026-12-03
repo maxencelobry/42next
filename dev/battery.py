@@ -3,8 +3,8 @@ injected bugs, and a check of what it prints.
 
     python3 -I dev/battery.py PROJECTS... [--only TEXT] [--update] [-j N]
 
-PROJECTS: folders that hold 42 projects (a clone of the owner's submitted
-repo github.com/maxencelobry/42mlobry, ~/Desktop/42...). A project is found
+PROJECTS: folders that hold 42 projects (the owner's submitted projects,
+their work in progress...). A project is found
 by its folder name (ft_libft, ft_printf, ft_growing_code...) up to 3
 levels down; the first folder given wins. A case whose project is not there
 is skipped. The testers without a sample project still get smoke cases.

@@ -49,14 +49,14 @@ The owner wants the tool as fast as possible, with the same results. How the tes
 
 ## CI/CD (2026-12-03, asked by the owner)
 
-`.github/workflows/ci.yml` runs on every push: lint, Python 3.9 / 3.13 and Node 18 / 24, the battery, install.sh on Ubuntu and macOS. When all of it passes on main, the commit is pushed to the `stable` branch, and installs update to `origin/stable` (`update()` in bin/42next.js, install.sh). After a push, check the run (`gh run list`): a red run means nobody gets the commit. `release.yml` makes a GitHub release for a `vX.Y.Z` tag.
+`.github/workflows/ci.yml` runs on every push: lint, Python 3.9 / 3.13 and Node 18 / 24, the battery (smoke cases only: no student project ever goes to the CI, its logs are public), install.sh on Ubuntu and macOS. When all of it passes on main, the commit is pushed to the `stable` branch, and installs update to `origin/stable` (`update()` in bin/42next.js, install.sh). After a push, check the run (`gh run list`): a red run means nobody gets the commit. `release.yml` makes a GitHub release for a `vX.Y.Z` tag.
 
 ## Checks before a commit
 
 `flake8 testers dev`, `mypy --cache-dir /tmp/x --ignore-missing-imports <file>` on each run.py, `node --check bin/42next.js`, `bash -n` on the shell scripts. Then the battery, in WSL or Linux (about 3 min, 2 of them for the "gnl hang everywhere" case):
 
 ```
-python3 -I dev/battery.py ~/42mlobry ~/Desktop/42
+python3 -I dev/battery.py <the owner's projects folders>
 ```
 
-It runs every tester on the owner's projects (a clone of github.com/maxencelobry/42mlobry, then the work in progress), as they are and with injected bugs, plus smoke cases for the testers with no sample project. `dev/baseline.json` holds the RESULT line of each project as it is: after a change that adds or removes a check on purpose, check the new numbers, then run with `--update`. A new check or tester gets its own injected-bug case in `dev/battery.py`.
+(The folders are in the private notes of the Claude sessions, not here: the owner's projects must never appear in this public repository, its CI or its logs.) It runs every tester on the owner's projects (the submitted ones, then the work in progress), as they are and with injected bugs, plus smoke cases for the testers with no sample project. `dev/baseline.json` holds the RESULT line of each project as it is: after a change that adds or removes a check on purpose, check the new numbers, then run with `--update`. A new check or tester gets its own injected-bug case in `dev/battery.py`.

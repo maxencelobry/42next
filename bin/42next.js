@@ -17,7 +17,12 @@ const PY = PY_FOUND || 'python3';
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 // neutral theme: grey text, colour only for OK / KO / WARN.
 // Exact colours on truecolor terminals, nearest 256-colour otherwise.
-const TRUE = /truecolor|24bit/.test(process.env.COLORTERM || '');
+// Windows Terminal (also from WSL), iTerm2, WezTerm, VS Code and VTE
+// terminals have it but do not always say so in COLORTERM.
+const TRUE = /truecolor|24bit/.test(process.env.COLORTERM || '') || !!process.env.WT_SESSION
+  || /^(iTerm\.app|WezTerm|vscode|ghostty)$/.test(process.env.TERM_PROGRAM || '') || +(process.env.VTE_VERSION || 0) >= 3600;
+// a light background (COLORFGBG="0;15"): Moulinette in the text colour
+const LIGHT = /;(7|15)$/.test(process.env.COLORFGBG || '');
 const rgb = (hex, c256) => (TRUE
   ? `38;2;${parseInt(hex.slice(1, 3), 16)};${parseInt(hex.slice(3, 5), 16)};${parseInt(hex.slice(5, 7), 16)}`
   : `38;5;${c256}`);
@@ -29,6 +34,11 @@ const bold = col('1'), dim = col(THEME.dim), green = col(THEME.ok), red = col(TH
 // a key in a badge: the selected one dark on blue
 const ON_BLUE = `${TRUE ? '48;2;79;157;255' : '48;5;75'};${TRUE ? '38;2;10;22;40' : '38;5;17'};1`;
 const badge = (txt, on) => (on ? col(ON_BLUE)(` ${txt} `) : dim(` ${txt} `));
+// Moulinette's cream (the text colour where the background may be light:
+// 256-colour terminals such as macOS Terminal are white by default), and
+// the dark blue of her paw prints
+const cream = LIGHT || !TRUE ? (s) => s : col(rgb('#ffe8c7', 223));
+const paw = col(rgb('#3a5f99', 61));
 
 // ---------------------------------------------------------------- helpers
 
@@ -587,18 +597,24 @@ function catStrip(W, talk) {
   if (catAsleep()) say = cat.tick % 12 < 6 ? 'z' : 'zZ';
   else if (cat.sit > 0 && talk.length) say = '“' + talk[Math.floor(cat.tick / 90) % talk.length] + '”';
   const lines = body.map((l, k) => {
-    let s = pad + l;
+    let s = pad + cream(l);
     const line = catAsleep() ? 0 : 1;
     if (k === line && say) {
-      const room = W - s.length - 2;
-      if (room >= 6) s += dim(fit(say, room));
+      const room = W - cat.x - l.length - 2;
+      if (room >= 6) s += ' ' + cream(fit(say, room));
     }
     return s;
   });
+  // the floor, with her last paw prints
   const steps = new Set(cat.steps);
-  let floor = '';
-  for (let k = 0; k < W; k++) floor += steps.has(k) ? '∴' : '─';
-  return [...lines, dim(floor)];
+  let floor = '', run = 0;
+  for (let k = 0; k <= W; k++) {
+    if (k < W && !steps.has(k)) { run++; continue; }
+    if (run) floor += dim('─'.repeat(run));
+    if (k < W) floor += paw('∴');
+    run = 0;
+  }
+  return [...lines, floor];
 }
 
 // ---------------------------------------------------------------- one screen
@@ -607,15 +623,17 @@ function catStrip(W, talk) {
 //    ▀▀▀█ █▀▀▀ █  █ █▀▀▀  ▄▀▄   █    C · ~/…/cc/libft
 //       ▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀   ▀  ▀▀
 //
-//    TEST ──────────────────────────────    ╭─ LAST RUN · 4 min ago ─╮
-//     1  Run again        everything        │ 312 / 328  95%         │
-//     2  Only the failed  ft_split          │ ███████████████████░   │
-//                                           ╰────────────────────────╯
+//    ● 312/328   ✘ 2 failed ft_split, norm   ! 14 WARN    last run 4 min ago
+//
+//     T E S T
+//     1  Run again        everything · 312/328
+//     2  Only the failed  ft_split, norm
+//
 //     /\_/\
 //    ( o.o )~      Moulinette walks on the line below
 //     |   |
 //    ────∴───────────────────────────────────────────────────────────
-//    ↑↓ move   enter run   1-9 jump   / search   q back   m cat
+//    ↑↓ move   enter run   1-9 jump   / search   q back   moulinette is watching
 //
 // Long lists of names with no hint (the 43 functions of libft) are laid out
 // in columns, read top to bottom: ↑↓ go through them in order, ←→ jump a
@@ -623,16 +641,6 @@ function catStrip(W, talk) {
 const BANNER = ['█  █ ▀▀▀█ █▀▀▄ █▀▀█ ▀▄ ▄▀ ▄█▄', '▀▀▀█ █▀▀▀ █  █ █▀▀▀  ▄▀▄   █ ', '   ▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀   ▀  ▀▀'];
 const vlen = (s) => [...strip(s)].length;
 const padTo = (s, n) => s + ' '.repeat(Math.max(0, n - vlen(s)));
-// a box around lines: ╭ title ──╮ │ line │ ╰──╯ (W wide)
-function box(title, lines, W) {
-  const inner = W - 4;
-  const t = ` ${title} `;
-  return [
-    dim('╭─') + blue(t) + dim('─'.repeat(Math.max(0, W - 3 - vlen(t))) + '╮'),
-    ...lines.map((l) => dim('│ ') + padTo(fitColored(l, inner), inner) + dim(' │')),
-    dim('╰' + '─'.repeat(W - 2) + '╯'),
-  ];
-}
 // cut a coloured line to n visible characters (keeps the colours)
 function fitColored(s, n) {
   if (vlen(s) <= n) return s;
@@ -668,9 +676,9 @@ function wrapList(parts, n, sep = '   ') {
 // heading, { gap: true } for an empty line. Returns the value, or null on
 // q / Esc. multi: space ticks, enter returns the ticked values (or the
 // current one). state: { pos } keeps the cursor where it was when you come
-// back. panel: { title, lines } shown in a box on the right (LAST RUN),
-// when there is room. talk: what Moulinette says when she sits.
-async function select({ title, sub = '', tag = '', items, multi = false, enter = 'select', back = 'back', state = {}, panel = null, talk = [] }) {
+// back. status: (width) => the line under the header (the last run).
+// talk: what Moulinette says when she sits.
+async function select({ title, sub = '', tag = '', items, multi = false, enter = 'select', back = 'back', state = {}, status = null, talk = [] }) {
   const pick = items.map((it, n) => (it.value !== undefined ? n : -1)).filter((n) => n >= 0);
   if (!pick.length) {
     console.log(dim('\n nothing to test'));
@@ -716,7 +724,7 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     return { lines, grid };
   };
   if (tty) process.stdout.write('\x1b[?25l');
-  let size = '', catRow = 0, W = 0, grid = new Map(), big = false, bigFor = '';
+  let size = '', catRow = 0, W = 0, grid = new Map(), big = false, bigFor = '', asleep = false;
   const paint = () => {
     W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
     const rows = process.stdout.rows || 30;
@@ -725,8 +733,7 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     const row = (txt = '') => ' ' + txt;
     const out = [''];
     // the list first: the banner only when the whole list still fits
-    const panelW = panel && W >= 86 ? 34 : 0;
-    const listW = W - (panelW ? panelW + 3 : 0);
+    const listW = W;
     const vis = visible();
     if (!vis.includes(cur) && vis.length) cur = vis[0];
     const lay = layout(listW);
@@ -736,7 +743,7 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     // decided on the whole list, and kept while searching (no jumping)
     if (query === null || bigFor !== size) {
       bigFor = size;
-      big = W >= 62 && 6 + Math.max(lines.length, panel ? panel.lines.length + 2 : 0) + below <= rows;
+      big = W >= 62 && 6 + (status ? 2 : 0) + lines.length + below <= rows;
     }
     // header: the banner and the title beside it, or one line
     const name = [title, tag].filter(Boolean);
@@ -749,7 +756,8 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
       if (sub) out.push(row(dim(fitPath(sub, W))));
     }
     out.push('');
-    // the list, and the panel on its right
+    // the last run, on one line
+    if (status) out.push(row(fitColored(status(W), W)), '');
     const labelW = Math.min(Math.max(...pick.map((n) => items[n].label.length)) + 2, Math.floor(listW / 2));
     // below the list: an empty line, Moulinette's 4 lines, the keys
     const fixed = out.length + below;
@@ -760,25 +768,22 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     const num = (n) => { const p = vis.indexOf(n); return !multi && p >= 0 && p < 9 ? String(p + 1) : ' '; };
     const mark = (n) => (multi ? (on.has(n) ? '◉' : '○') : num(n));
     const key3 = (n) => (multi && on.has(n) && n !== cur ? green(` ${mark(n)} `) : badge(mark(n), n === cur));
-    const name3 = (n, w) => { const l = fit(items[n].label, w - 1).padEnd(w); return n === cur ? blue(bold(l)) : l; };
+    const name3 = (n, w) => { const l = fit(items[n].label, w - 1).padEnd(w); return n === cur ? bold(l) : l; };
     const left = shown.map((l, k) => {
       if (k === 0 && start > 0) return dim('    ↑ more');
       if (k === shown.length - 1 && start + avail < lines.length) return dim('    ↓ more');
       if (l.blank) return '';
       if (l.head !== undefined) {
-        const h = items[l.head].section.toUpperCase();
-        return blue(bold(h)) + ' ' + dim('─'.repeat(Math.max(0, Math.min(listW, 60) - h.length - 2)));
+        return ' ' + dim(items[l.head].section.toUpperCase().split('').join(' '));
       }
       if (l.cells) return l.cells.map((n) => `${key3(n)} ${name3(n, l.colW - 4)}`).join('');
       const it = items[l.n];
       const room = listW - 5 - labelW;
       const hint = it.hint && room >= 6 ? fit(it.hint, room) : '';
-      return `${key3(l.n)} ${name3(l.n, labelW)}${hint ? (l.n === cur ? hint : dim(hint)) : ''}`;
+      return `${key3(l.n)} ${name3(l.n, labelW)}${hint ? dim(hint) : ''}`;
     });
     if (!lines.length) left.push(dim(`no match for “${query}”`));
-    const right = panelW ? box(panel.title, panel.lines, panelW) : [];
-    const height = Math.max(left.length, right.length);
-    for (let k = 0; k < height; k++) out.push(row(panelW ? padTo(left[k] || '', listW) + '   ' + (right[k] || '') : left[k] || ''));
+    left.forEach((l) => out.push(row(l)));
     // Moulinette, then the keys: towards the bottom of the window, but
     // never far from the list
     out.push('');
@@ -795,6 +800,10 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
       foot = keys.map(([kk, what]) => k2(kk, what)).join('   ');
     }
     if (multi && on.size) foot += '   ' + green(`${on.size} ticked`);
+    // on the right: what Moulinette is up to
+    const mood = withCat ? (catAsleep() ? 'moulinette is asleep' : 'moulinette is watching') : '';
+    if (mood && vlen(foot) + mood.length + 4 <= W) foot = padTo(foot, W - mood.length) + blue(mood);
+    asleep = catAsleep();
     out.push(row(fitColored(foot, W)));
     draw(out);
   };
@@ -803,6 +812,7 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     if (`${process.stdout.columns}x${process.stdout.rows}` !== size) return paint();
     if (!catRow) return;
     catStep(Math.max(0, W - CAT_W - 1));
+    if (catAsleep() !== asleep) return paint();
     const strip4 = catStrip(W, talk);
     process.stdout.write('\x1b[?2026h' + strip4.map((l, k) => `\x1b[${catRow + k};1H ${l}\x1b[K`).join('') + '\x1b[?2026l');
   };
@@ -903,13 +913,6 @@ const ago = (t) => {
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
   return `${Math.round(s / 86400)} days ago`;
 };
-// ███████░ passed / failed, n wide
-function scoreBar(r, n) {
-  const ko = r.total - r.ok;
-  const g = r.total ? Math.round((n * r.ok) / r.total) : 0;
-  const okW = ko ? Math.min(g, n - 1) : n;
-  return green('█'.repeat(okW)) + red('█'.repeat(n - okW));
-}
 // 96%, green when everything passed (never rounded up to 100)
 const percent = (r) => {
   if (!r.total) return '';
@@ -922,20 +925,30 @@ const scoreDiff = (r, prev) => {
   const d = r.ok - prev.ok;
   return dim(`before ${prev.ok} · `) + (d > 0 ? green(`+${d}`) : red(String(d)));
 };
-// The LAST RUN box of a project menu.
-function lastPanel(last) {
+// The last run, on the line under the header of a project menu:
+//   ● 469/488   ✘ 8 failed files, makefile, …   ! 3 WARN      last run 8 h ago
+function lastStatus(last) {
   const r = last && last.result;
-  if (!r) return { title: 'LAST RUN', lines: [dim('nothing run here yet'), '', `${bold('enter')} ${dim('tests everything')}`] };
-  const ko = r.total - r.ok;
-  const lines = [`${bold(String(r.ok))} ${dim('/ ' + r.total)}  ${percent(r)}`, scoreBar(r, 28)];
-  const diff = scoreDiff(r, last.prev);
-  if (diff) lines.push(diff);
-  if (ko) r.failed.slice(0, 4).forEach((f) => lines.push(red('✘ ' + f)));
-  if (r.failed.length > 4) lines.push(red(`  +${r.failed.length - 4} more`));
-  if (!ko) lines.push(green('✔ all checks passed'));
-  if (r.warn) lines.push(yellow(`! ${r.warn} warning${r.warn > 1 ? 's' : ''}`));
-  if (r.skipped) lines.push(yellow(`- ${r.skipped} not tested`));
-  return { title: `LAST RUN · ${ago(r.at)}`, lines };
+  return (W) => {
+    if (!r) return dim('nothing run here yet · enter tests everything');
+    const ko = r.total - r.ok;
+    const when = dim(`last run ${ago(r.at)}`);
+    const parts = [`${ko ? red('●') : green('●')} ${bold(`${r.ok}/${r.total}`)}`];
+    const p = last.prev;
+    if (p && p.total === r.total && p.ok !== r.ok) parts[0] += ' ' + (r.ok > p.ok ? green(`+${r.ok - p.ok}`) : red(String(r.ok - p.ok)));
+    const tail = [];
+    if (r.warn) tail.push(`${yellow('!')} ${r.warn} WARN`);
+    if (r.skipped) tail.push(`${yellow('-')} ${r.skipped} not tested`);
+    if (!ko) parts.push(green('✔ all passed'));
+    else {
+      // the failed parts, as many as fit
+      const fixed = vlen(parts[0]) + tail.reduce((n, t) => n + vlen(t) + 3, 0) + vlen(when) + 6;
+      const head = `${red('✘')} ${r.failed.length} failed `;
+      parts.push(head + dim(fit(r.failed.join(', '), Math.max(8, W - fixed - vlen(head)))));
+    }
+    const left = [...parts, ...tail].join('   ');
+    return vlen(left) + vlen(when) + 3 <= W ? padTo(left, W - vlen(when)) + when : left;
+  };
 }
 // What Moulinette says in a project menu.
 function projectTalk(last) {
@@ -955,34 +968,42 @@ function resultCard(res) {
   if (!r || !tty) return;
   const W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
   const ko = r.total - r.ok;
-  const cardW = Math.min(W, 66);
-  const inner = cardW - 4;
-  const score = `${bold(ko ? red(String(r.ok)) : green(String(r.ok)))} ${dim('/ ' + r.total)}  ${percent(r)}   ${scoreBar(r, Math.max(10, inner - 22))}`;
-  const lines = [score];
+  const paint = ko ? red : green;
+  // the score in big digits, "/ 488  96%" beside them
+  const big = W >= 60 ? bigNumber(r.ok) : null;
+  const side = [dim(`/ ${r.total}`) + '  ' + percent(r), scoreDiff(r, res.prev)];
+  const lines = big
+    ? big.map((b, k) => paint(b) + (k ? '  ' + (side[k - 1] || '') : ''))
+    : [`${bold(paint(String(r.ok)))} ${side.join('   ')}`];
+  // what failed, on two lines at most
   if (ko) {
-    // every failed part, on as many lines as it takes (3 at most)
-    const parts = wrapList(r.failed.map((f) => red('✘ ' + f)), inner);
-    lines.push(...parts.slice(0, 3));
-    const shownN = parts.slice(0, 3).join(' ').split('✘').length - 1;
-    if (parts.length > 3) lines.push(red(`  +${r.failed.length - shownN} more`));
-  } else lines.push(r.skipped ? yellow(`no failure, ${r.skipped} not tested`) : green('✔ all checks passed'));
-  const more = [r.warn ? yellow(`! ${r.warn} warning${r.warn > 1 ? 's' : ''}`) : '', scoreDiff(r, res.prev)].filter(Boolean);
-  if (more.length) lines.push(more.join(dim('   ')));
-  const card = box('THIS RUN', lines, cardW);
-  // Moulinette beside the card when there is room, else under it
+    const head = `${r.failed.length} failed · `;
+    const list = r.failed.join(', ');
+    lines.push('', red(head) + fit(list, W - head.length));
+  } else lines.push('', r.skipped ? yellow(`no failure, ${r.skipped} not tested`) : green('✔ all checks passed'));
+  if (r.warn) lines.push(yellow(`! ${r.warn} warning${r.warn > 1 ? 's' : ''}`));
+  // Moulinette on the right of the score, what she says on her left
   if (catRoom() && !catHidden()) {
     const face = ko ? 'o.O' : r.skipped ? '-.-' : '^.^';
     const n = r.failed.length;
-    const say = ko ? `${n} to fix. f retries ${n === 1 ? 'it' : 'them'}.`
-      : r.skipped ? 'No KO, but not all tested.' : 'All green! Commit, push.';
+    const say = '“' + (ko ? `${n} to fix. f retries ${n === 1 ? 'it' : 'them'}.`
+      : r.skipped ? 'No KO, but not all tested.' : 'All green! Commit, push.') + '”';
     const body = catLines(face);
-    const room = W - cardW - 3 - CAT_W;
-    if (room >= 16) {
-      body.forEach((l, k) => { card[k + 1] = padTo(card[k + 1] || '', cardW) + '  ' + l + (k === 1 ? dim(fit('“' + say + '”', room)) : ''); });
-    } else card.push(...body.map((l, k) => l + (k === 1 ? ' ' + dim(fit('“' + say + '”', W - CAT_W - 1)) : '')));
+    body.forEach((l, k) => {
+      const left = lines[k] || '';
+      const bubble = k === 1 && W - vlen(left) - CAT_W - 2 >= say.length + 1 ? say + ' ' : '';
+      lines[k] = padTo(fitColored(left, W - CAT_W - 1), W - CAT_W - bubble.length) + cream(bubble + l);
+    });
   }
-  console.log(['', ...card.map((l) => ' ' + l)].join('\n'));
+  console.log(['', ...lines.map((l) => ' ' + l), ' ' + dim('─'.repeat(W))].join('\n'));
 }
+// a number in the digits of the banner (3 lines)
+const DIGITS = {
+  0: ['█▀▀█', '█  █', '▀▀▀▀'], 1: [' ▀█ ', '  █ ', '  ▀ '], 2: ['▀▀▀█', '█▀▀▀', '▀▀▀▀'], 3: ['▀▀▀█', ' ▀▀█', '▀▀▀▀'],
+  4: ['█  █', '▀▀▀█', '   ▀'], 5: ['█▀▀▀', '▀▀▀█', '▀▀▀▀'], 6: ['█▀▀▀', '█▀▀█', '▀▀▀▀'], 7: ['▀▀▀█', '   █', '   ▀'],
+  8: ['█▀▀█', '█▀▀█', '▀▀▀▀'], 9: ['█▀▀█', '▀▀▀█', '▀▀▀▀'],
+};
+const bigNumber = (n) => [0, 1, 2].map((k) => [...String(n)].map((d) => DIGITS[d][k]).join(' '));
 
 // After a run: what next. Returns 'menu', 'pick', or the next job to run.
 async function afterRun(p, job, res) {
@@ -1080,7 +1101,7 @@ async function projectMenu(p) {
     items.push({ label: 'Clean the project', hint: p.kind === 'py' ? '__pycache__, .mypy_cache' : '.o, a.out, core files', value: ['clean'] });
     items.push({ gap: true }, { label: 'Back', hint: 'all projects, another folder', value: ['back'] });
 
-    const c = next === 'pick' ? ['pick'] : await select({ title: p.name, sub: short(p.dir), tag, items, enter: 'run', state: menuState, panel: lastPanel(last), talk: projectTalk(last) });
+    const c = next === 'pick' ? ['pick'] : await select({ title: p.name, sub: short(p.dir), tag, items, enter: 'run', state: menuState, status: lastStatus(last), talk: projectTalk(last) });
     next = null;
     if (!c || c[0] === 'back') return;
     if (c[0] === 'job') next = await run(p, c[1]);

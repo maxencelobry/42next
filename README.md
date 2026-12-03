@@ -102,8 +102,8 @@ shown in columns: `←→` go from one column to the next.
 
 After a run: `r` run again, `f` only the failed parts, `c` choose other parts,
 `w` watch (run again on save), `k` keep the build folder. `ctrl-c` stops a
-test and keeps the menu. The last run is at the top of the menu, and its
-score and failed parts in the LAST RUN box beside it.
+test and keeps the menu. The last run is at the top of the menu, its score
+and failed parts on the line under the title.
 
 Moulinette, the cat, walks under the menus and tells you what failed last
 time. She never moves during a test, and `m` hides her.

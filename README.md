@@ -96,7 +96,9 @@ and 42-cli stays available as `42cli`.
 | `42next update` | get the latest tests now (also automatic, at each launch) |
 | `42next help` | show this list |
 
-Menu keys: `↑↓` move, `enter` or `→` select, `1-9` jump, `space` tick, `q` or `←` back.
+Menu keys: `↑↓` move, `enter` or `→` select, `1-9` jump, `space` tick, `/` search
+(type a few letters: `/split`), `q` or `←` back. Long lists of functions are
+shown in columns: `←→` go from one column to the next.
 
 After a run: `r` run again, `f` only the failed parts, `c` choose other parts,
 `w` watch (run again on save), `k` keep the build folder. `ctrl-c` stops a

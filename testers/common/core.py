@@ -36,7 +36,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 USE_COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
-# neutral theme, same as the menu: grey text, colour only for OK / KO /
+# same theme as the menu: grey text, the README blue for section titles,
+# colour only for OK / KO /
 # WARN. Exact colours on truecolor terminals, nearest 256-colour otherwise
 _TRUE = any(x in os.environ.get("COLORTERM", "")
             for x in ("truecolor", "24bit"))
@@ -51,7 +52,8 @@ def _rgb(hexa, c256):
 
 THEME = {"dim": _rgb("#8a8a8a", 245),
          "ok": _rgb("#4ade80", 78), "ko": _rgb("#f87171", 203),
-         "warn": _rgb("#fbbf24", 220)}
+         "warn": _rgb("#fbbf24", 220),
+         "accent": _rgb("#4f9dff", 75)}   # the blue of the README badges
 
 
 def _c(code, text):
@@ -71,7 +73,7 @@ def yellow(t):
 
 
 def accent(t):
-    return _c("1", t)
+    return _c("1;" + THEME["accent"], t)
 
 
 def dim(t):

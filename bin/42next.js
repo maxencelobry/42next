@@ -1211,12 +1211,15 @@ function update(force = false) {
     if (back.status !== 0) { if (force) console.log(yellow('detached HEAD and no main branch: update skipped')); return; }
   }
   if (git('rev-parse', '--abbrev-ref', '@{u}').status !== 0) git('branch', '--quiet', '--set-upstream-to=origin/main');
-  const rl = git('rev-list', '--count', 'HEAD..@{u}');
+  // origin/stable: the last commit of main that passed the CI
+  // (.github/workflows/ci.yml moves it). Without it, main itself.
+  const to = git('rev-parse', '--verify', '--quiet', 'refs/remotes/origin/stable').status === 0 ? 'origin/stable' : '@{u}';
+  const rl = git('rev-list', '--count', `HEAD..${to}`);
   if (rl.status !== 0) { if (force) console.log(yellow('no upstream branch: update skipped')); return; }
   const behind = rl.stdout.trim();
   if (!behind || behind === '0') { if (force) console.log(green('42next is up to date')); return; }
   // local, no timeout: a merge killed halfway leaves a lock behind
-  const r = git('merge', '--ff-only', '--quiet', '@{u}');
+  const r = git('merge', '--ff-only', '--quiet', to);
   if (r.status === 0) {
     console.log(green(`42next updated (${behind} new commit${behind === '1' ? '' : 's'}): `) + dim(git('log', '-1', '--format=%s').stdout.trim()));
     // this process still runs the old code: let the new one finish the

@@ -1,0 +1,154 @@
+# CI: every push and pull request. When everything passes on main, the
+# commit is promoted to the `stable` branch: that is the version the
+# installed copies update to at launch (bin/42next.js, update()), so a
+# broken commit never reaches anyone.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (flake8, mypy, node, bash)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install flake8 mypy
+      - name: flake8
+        run: flake8 testers dev
+      - name: mypy, on each tester
+        run: |
+          for f in testers/*/run.py testers/py/run_tests.py dev/battery.py; do
+            echo "::group::$f"
+            mypy --cache-dir /tmp/mypy --ignore-missing-imports "$f"
+            echo "::endgroup::"
+          done
+      - name: node --check
+        run: node --check bin/42next.js
+      - name: bash -n
+        run: for f in install.sh bin/*.sh testers/*/*.sh; do bash -n "$f"; done
+
+  compat:
+    name: Python ${{ matrix.python }} / Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.9", node: "18" }     # the oldest the README promises
+          - { python: "3.13", node: "24" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: every Python file compiles
+        run: python -m compileall -q testers dev
+      - name: every tester answers --list
+        run: |
+          for t in testers/*/run.py; do
+            python -B "$t" --list --project /tmp > /dev/null || { echo "::error::$t --list failed"; exit 1; }
+          done
+      - name: the CLI starts
+        run: |
+          node bin/42next.js help > /dev/null
+          # no project here: the message, and exit code 2 (a setup problem)
+          mkdir -p /tmp/empty && cd /tmp/empty
+          { NEXT_NO_UPDATE=1 node "$GITHUB_WORKSPACE/bin/42next.js" list || [ $? -eq 2 ]; } | grep > /dev/null "No 42 project found"
+
+  battery:
+    name: Battery (every tester, with injected bugs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: tools the testers use
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq valgrind build-essential
+          pipx install norminette
+          pip install flake8 mypy
+      # The owner's projects (a private repository) are cloned when the
+      # deploy key is set; without it, only the cases that need no sample
+      # project run (the rest are skipped, not failed).
+      - name: sample projects
+        env:
+          KEY: ${{ secrets.PROJECTS_DEPLOY_KEY }}
+        run: |
+          mkdir -p "$HOME/projects"
+          if [ -n "$KEY" ]; then
+            mkdir -p ~/.ssh && printf '%s\n' "$KEY" > ~/.ssh/projects && chmod 600 ~/.ssh/projects
+            GIT_SSH_COMMAND="ssh -i ~/.ssh/projects -o StrictHostKeyChecking=accept-new" \
+              git clone -q --depth 1 git@github.com:maxencelobry/42mlobry.git "$HOME/projects/42mlobry"
+          else
+            echo "::notice::no PROJECTS_DEPLOY_KEY: the cases that need the sample projects are skipped"
+          fi
+      - name: battery
+        run: python3 -I dev/battery.py "$HOME/projects" 2>&1 | tee battery.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: battery-log
+          path: battery.log
+
+  install:
+    name: Install on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh in a fresh home, with 42-cli already there
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME/.local/bin" "$HOME/.local/share/42-cli/bin"
+          # a fake 42-cli owning the 42 command: 42next takes 42, 42-cli keeps 42cli
+          printf '#!/bin/sh\necho 42-cli\n' > "$HOME/.local/share/42-cli/bin/42.js"
+          chmod +x "$HOME/.local/share/42-cli/bin/42.js"
+          ln -s "$HOME/.local/share/42-cli/bin/42.js" "$HOME/.local/bin/42"
+          bash install.sh
+          export PATH="$HOME/.local/bin:$PATH" NEXT_NO_UPDATE=1
+          for c in 42next 42n 42; do $c help | grep > /dev/null "tester for 42 projects" || { echo "::error::$c does not open 42next"; exit 1; }; done
+          [ "$(42cli)" = "42-cli" ] || { echo "::error::42cli lost"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
+          { 42next list || [ $? -eq 2 ]; } | grep > /dev/null "No 42 project found"
+
+  promote:
+    name: Promote to stable
+    needs: [lint, compat, battery, install]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # fast-forward only: stable never goes back nor forks from main
+      - run: git push origin "${GITHUB_SHA}:refs/heads/stable"

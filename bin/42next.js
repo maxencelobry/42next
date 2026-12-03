@@ -443,9 +443,10 @@ async function watch(p, job) {
   for (;;) {
     process.stdout.write(CLEAR);
     const before = snapshot(p.dir);   // taken first: a save during the run re-runs
-    runJob(p, { ...job, keep: false });
+    const res = runJob(p, { ...job, keep: false });
     if (!process.stdin.isTTY) return 'menu';
-    process.stdout.write('\n' + dim(` watching ${short(p.dir)}: save a file to run again   r now   q stop `));
+    resultCard(res);
+    process.stdout.write(`\n ${blue('◉')} ${bold('watching')} ${dim(short(p.dir) + ': save a file to run again')}   ${blue(bold('r'))} ${dim('now')}   ${blue(bold('q'))} ${dim('stop')} `);
     const why = await new Promise((res) => {
       const stdin = process.stdin;
       const done = (v) => { clearInterval(t); stdin.off('data', onKey); stdin.setRawMode(false); stdin.pause(); res(v); };
@@ -535,22 +536,28 @@ function key() {
 // ---------------------------------------------------------------- Moulinette
 //
 // Moulinette, the cat of the menus (the owner, 2026-12-03). She walks along
-// a line under the menu, sits, blinks, and says one useful thing while she
-// sits (the last result, a key to try). Menus only: never during a test.
-// She stays away when the screen is small, not a terminal, TERM=dumb or CI.
+// a line under the menu, sits, blinks, says one useful thing while she sits
+// (the last result, a key to try), and falls asleep when nothing happens for
+// a minute (a key wakes her). Menus only: never during a test. She stays
+// away when the screen is small, not a terminal, TERM=dumb or CI.
 // m hides her (remembered in ~/.cache/42next-cat-off).
 const CAT_OFF = path.join(HOME, '.cache', '42next-cat-off');
 const CAT_W = 9;
-const cat = { x: 4, dir: 1, f: 0, sit: 0, blink: 0, tick: 0, steps: [] };
+const CAT_SLEEP = 350;        // steps without a key (about a minute)
+const cat = { x: 4, dir: 1, f: 0, sit: 0, blink: 0, tick: 0, idle: 0, steps: [] };
 const catHidden = () => exists(CAT_OFF);
 function toggleCat() {
   try { if (catHidden()) fs.rmSync(CAT_OFF); else { fs.mkdirSync(path.dirname(CAT_OFF), { recursive: true }); fs.writeFileSync(CAT_OFF, ''); } } catch { /* read-only home */ }
 }
 const catRoom = () => tty && process.stdin.isTTY && !process.env.CI && process.env.TERM !== 'dumb'
   && (process.stdout.rows || 0) >= 24 && (process.stdout.columns || 0) >= 64;
+const catAsleep = () => cat.idle > CAT_SLEEP;
+function catWake() { cat.idle = 0; }
 function catStep(maxX) {
   const c = cat;
   c.tick++;
+  c.idle++;
+  if (catAsleep()) return;
   c.blink = Math.random() < 0.04 ? 3 : Math.max(0, c.blink - 1);
   if (c.sit > 0) { c.sit--; return; }
   c.x += c.dir;
@@ -560,9 +567,11 @@ function catStep(maxX) {
   if (c.tick % 3 === 0) c.steps = [...c.steps, c.x + (c.dir > 0 ? 2 : 6)].slice(-5);
   if (Math.random() < 0.03) c.sit = 30;
 }
-// her 3 lines (CAT_W wide), facing her way, sitting or walking
+// her 3 lines (CAT_W wide), facing her way: walking, sitting, asleep, or
+// with a given face (the card after a run)
 function catLines(face) {
   const c = cat;
+  if (!face && catAsleep()) return [' /\\_/\\   ', '( -.- )  ', ' (   )~  '];
   const eyes = face || (c.blink > 0 ? '-.-' : c.sit > 0 ? 'u.u' : 'o.o');
   if (c.sit > 0 || face) return [' /\\_/\\   ', `( ${eyes} )  `, face ? ' > ^ <   ' : ' (   )~  '];
   const legs = c.f ? ' /   \\ ' : ' |   | ';
@@ -574,12 +583,15 @@ function catStrip(W, talk) {
   if (cat.x > maxX) cat.x = maxX;
   const pad = ' '.repeat(cat.x);
   const body = catLines();
-  const say = cat.sit > 0 && talk.length ? talk[Math.floor(cat.tick / 90) % talk.length] : '';
+  let say = '';
+  if (catAsleep()) say = cat.tick % 12 < 6 ? 'z' : 'zZ';
+  else if (cat.sit > 0 && talk.length) say = '“' + talk[Math.floor(cat.tick / 90) % talk.length] + '”';
   const lines = body.map((l, k) => {
     let s = pad + l;
-    if (k === 1 && say) {
+    const line = catAsleep() ? 0 : 1;
+    if (k === line && say) {
       const room = W - s.length - 2;
-      if (room >= 12) s += dim('“' + fit(say, room - 2) + '”');
+      if (room >= 6) s += dim(fit(say, room));
     }
     return s;
   });
@@ -595,15 +607,19 @@ function catStrip(W, talk) {
 //    ▀▀▀█ █▀▀▀ █  █ █▀▀▀  ▄▀▄   █    C · ~/…/cc/libft
 //       ▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀   ▀  ▀▀
 //
-//    TEST                                 ╭──────────────────╮
-//     1  Run again        everything      │ LAST RUN · 4 min │
-//     2  Only the failed  ft_split        │ 312 / 328        │
-//                                         ╰──────────────────╯
+//    TEST ──────────────────────────────    ╭─ LAST RUN · 4 min ago ─╮
+//     1  Run again        everything        │ 312 / 328  95%         │
+//     2  Only the failed  ft_split          │ ███████████████████░   │
+//                                           ╰────────────────────────╯
 //     /\_/\
 //    ( o.o )~      Moulinette walks on the line below
 //     |   |
-//    ────∴───────────────────────────────────────────────────
-//    ↑↓ move   enter run   1-9 jump   q back   m cat
+//    ────∴───────────────────────────────────────────────────────────
+//    ↑↓ move   enter run   1-9 jump   / search   q back   m cat
+//
+// Long lists of names with no hint (the 43 functions of libft) are laid out
+// in columns, read top to bottom: ↑↓ go through them in order, ←→ jump a
+// column. / filters every list as you type.
 const BANNER = ['█  █ ▀▀▀█ █▀▀▄ █▀▀█ ▀▄ ▄▀ ▄█▄', '▀▀▀█ █▀▀▀ █  █ █▀▀▀  ▄▀▄   █ ', '   ▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀   ▀  ▀▀'];
 const vlen = (s) => [...strip(s)].length;
 const padTo = (s, n) => s + ' '.repeat(Math.max(0, n - vlen(s)));
@@ -612,7 +628,7 @@ function box(title, lines, W) {
   const inner = W - 4;
   const t = ` ${title} `;
   return [
-    dim('╭─') + blue(t) + dim('─'.repeat(Math.max(0, W - 3 - t.length)) + '╮'),
+    dim('╭─') + blue(t) + dim('─'.repeat(Math.max(0, W - 3 - vlen(t))) + '╮'),
     ...lines.map((l) => dim('│ ') + padTo(fitColored(l, inner), inner) + dim(' │')),
     dim('╰' + '─'.repeat(W - 2) + '╯'),
   ];
@@ -631,13 +647,29 @@ function fitColored(s, n) {
   }
   return out + '\x1b[0m';
 }
+// Draw a whole screen in place: no clear, so no flicker. Each line wipes
+// what is left of the old one; what was below goes too. The terminals that
+// know it show the frame at once (synchronized output).
+function draw(lines) {
+  process.stdout.write('\x1b[?2026h\x1b[H' + lines.map((l) => l + '\x1b[K').join('\n') + '\x1b[J\x1b[?2026l');
+}
+// "a, b, c" items laid in lines of at most n visible characters
+function wrapList(parts, n, sep = '   ') {
+  const out = [];
+  let cur = '';
+  for (const p of parts) {
+    if (cur && vlen(cur) + vlen(sep) + vlen(p) > n) { out.push(cur); cur = p; } else cur = cur ? cur + sep + p : p;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 
 // One screen. items: { label, hint, value } to select, { section } for a
 // heading, { gap: true } for an empty line. Returns the value, or null on
 // q / Esc. multi: space ticks, enter returns the ticked values (or the
 // current one). state: { pos } keeps the cursor where it was when you come
-// back. panel: lines shown in a box on the right ("LAST RUN"), when there is
-// room. talk: what Moulinette says when she sits.
+// back. panel: { title, lines } shown in a box on the right (LAST RUN),
+// when there is room. talk: what Moulinette says when she sits.
 async function select({ title, sub = '', tag = '', items, multi = false, enter = 'select', back = 'back', state = {}, panel = null, talk = [] }) {
   const pick = items.map((it, n) => (it.value !== undefined ? n : -1)).filter((n) => n >= 0);
   if (!pick.length) {
@@ -646,25 +678,66 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     return null;
   }
   if (!process.stdin.isTTY) { const v = await lineSelect(title, items); return multi && v !== null ? [v] : v; }
-  // the screen lines of the list, a heading gets an empty line above it
-  const lines = [];
-  items.forEach((it, n) => {
-    if (it.section !== undefined && lines.length) lines.push({ blank: true });
-    lines.push(it.gap ? { blank: true } : { n });
-  });
-  let i = Math.min(state.pos || 0, pick.length - 1);
-  const on = new Set();
+  let cur = pick[Math.min(state.pos || 0, pick.length - 1)];   // the item under the cursor
+  const on = new Set();     // ticked items
+  let query = null;         // the / search, null when not searching
+  const words = (n) => `${items[n].label} ${items[n].hint || ''}`.toLowerCase();
+  const visible = () => pick.filter((n) => !query || words(n).includes(query.toLowerCase()));
+  // The list as screen lines: { head }, { blank }, { n }, or { cells } (a
+  // row of a column block). grid: item -> { run, rows, at } for ←→.
+  const layout = (listW) => {
+    const vis = new Set(visible());
+    const lines = [], grid = new Map();
+    let run = [];
+    const flush = () => {
+      if (run.length >= 8) {
+        const colW = Math.max(...run.map((n) => items[n].label.length)) + 6;
+        const cols = Math.max(1, Math.min(run.length, Math.floor(listW / colW)));
+        const rows = Math.ceil(run.length / cols);
+        const r0 = run;
+        r0.forEach((n, at) => grid.set(n, { run: r0, rows, at }));
+        for (let r = 0; r < rows; r++) {
+          const cells = [];
+          for (let c = 0; c < cols; c++) if (c * rows + r < r0.length) cells.push(r0[c * rows + r]);
+          lines.push({ cells, colW });
+        }
+      } else run.forEach((n) => lines.push({ n }));
+      run = [];
+    };
+    let head = null;
+    items.forEach((it, n) => {
+      if (it.section !== undefined) { flush(); head = n; return; }
+      if (it.gap) { flush(); if (!query && lines.length) lines.push({ blank: true }); return; }
+      if (!vis.has(n)) return;
+      if (head !== null) { flush(); if (lines.length) lines.push({ blank: true }); lines.push({ head }); head = null; }
+      if (!it.hint) run.push(n); else { flush(); lines.push({ n }); }
+    });
+    flush();
+    return { lines, grid };
+  };
   if (tty) process.stdout.write('\x1b[?25l');
-  let size = '', catRow = 0, W = 0;
-  // the whole screen; catRow: the screen row of Moulinette's first line
+  let size = '', catRow = 0, W = 0, grid = new Map(), big = false, bigFor = '';
   const paint = () => {
     W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
     const rows = process.stdout.rows || 30;
     size = `${process.stdout.columns}x${process.stdout.rows}`;
     const withCat = catRoom() && !catHidden();
-    const big = rows >= (withCat ? 28 : 22) && W >= 62;
     const row = (txt = '') => ' ' + txt;
     const out = [''];
+    // the list first: the banner only when the whole list still fits
+    const panelW = panel && W >= 86 ? 34 : 0;
+    const listW = W - (panelW ? panelW + 3 : 0);
+    const vis = visible();
+    if (!vis.includes(cur) && vis.length) cur = vis[0];
+    const lay = layout(listW);
+    grid = lay.grid;
+    const lines = lay.lines;
+    const below = 2 + (withCat ? 4 : 0);
+    // decided on the whole list, and kept while searching (no jumping)
+    if (query === null || bigFor !== size) {
+      bigFor = size;
+      big = W >= 62 && 6 + Math.max(lines.length, panel ? panel.lines.length + 2 : 0) + below <= rows;
+    }
     // header: the banner and the title beside it, or one line
     const name = [title, tag].filter(Boolean);
     if (big) {
@@ -676,46 +749,54 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
       if (sub) out.push(row(dim(fitPath(sub, W))));
     }
     out.push('');
-    // the list, and the panel on its right when there is room
-    const panelW = panel && W >= 86 ? 34 : 0;
-    const listW = W - (panelW ? panelW + 3 : 0);
+    // the list, and the panel on its right
     const labelW = Math.min(Math.max(...pick.map((n) => items[n].label.length)) + 2, Math.floor(listW / 2));
     // below the list: an empty line, Moulinette's 4 lines, the keys
-    const fixed = out.length + 2 + (withCat ? 4 : 0);
+    const fixed = out.length + below;
     const avail = Math.max(5, rows - fixed);
-    const cur = pick[i];
-    const at = lines.findIndex((l) => l.n === cur);
+    const at = lines.findIndex((l) => l.n === cur || (l.cells && l.cells.includes(cur)));
     const start = lines.length <= avail ? 0 : Math.max(0, Math.min(at - Math.floor(avail / 2), lines.length - avail));
     const shown = lines.slice(start, start + avail);
+    const num = (n) => { const p = vis.indexOf(n); return !multi && p >= 0 && p < 9 ? String(p + 1) : ' '; };
+    const mark = (n) => (multi ? (on.has(n) ? '◉' : '○') : num(n));
+    const key3 = (n) => (multi && on.has(n) && n !== cur ? green(` ${mark(n)} `) : badge(mark(n), n === cur));
+    const name3 = (n, w) => { const l = fit(items[n].label, w - 1).padEnd(w); return n === cur ? blue(bold(l)) : l; };
     const left = shown.map((l, k) => {
-      if (k === 0 && start > 0) return dim('   ↑ more');
-      if (k === shown.length - 1 && start + avail < lines.length) return dim('   ↓ more');
+      if (k === 0 && start > 0) return dim('    ↑ more');
+      if (k === shown.length - 1 && start + avail < lines.length) return dim('    ↓ more');
       if (l.blank) return '';
+      if (l.head !== undefined) {
+        const h = items[l.head].section.toUpperCase();
+        return blue(bold(h)) + ' ' + dim('─'.repeat(Math.max(0, Math.min(listW, 60) - h.length - 2)));
+      }
+      if (l.cells) return l.cells.map((n) => `${key3(n)} ${name3(n, l.colW - 4)}`).join('');
       const it = items[l.n];
-      if (it.section !== undefined) return dim(it.section.toUpperCase());
-      const pos = pick.indexOf(l.n);
-      const sel = l.n === cur;
-      const mark = multi ? (on.has(pos) ? '◉' : '○') : (pos < 9 ? `${pos + 1}` : ' ');
-      const b = multi && on.has(pos) && !sel ? green(` ${mark} `) : badge(mark, sel);
-      const label = fit(it.label, labelW - 2).padEnd(labelW);
       const room = listW - 5 - labelW;
       const hint = it.hint && room >= 6 ? fit(it.hint, room) : '';
-      return `${b} ${sel ? bold(label) : label}${hint ? dim(hint) : ''}`;
+      return `${key3(l.n)} ${name3(l.n, labelW)}${hint ? (l.n === cur ? hint : dim(hint)) : ''}`;
     });
+    if (!lines.length) left.push(dim(`no match for “${query}”`));
     const right = panelW ? box(panel.title, panel.lines, panelW) : [];
     const height = Math.max(left.length, right.length);
     for (let k = 0; k < height; k++) out.push(row(panelW ? padTo(left[k] || '', listW) + '   ' + (right[k] || '') : left[k] || ''));
     // Moulinette, then the keys: towards the bottom of the window, but
     // never far from the list
     out.push('');
-    const bottom = Math.min(rows - 1 - (withCat ? 4 : 0), out.length + 5);
+    const bottom = Math.min(rows - 1 - (withCat ? 4 : 0), out.length + 1);
     while (out.length < bottom) out.push('');
     catRow = withCat ? out.length + 1 : 0;
     if (withCat) catStrip(W, talk).forEach((l) => out.push(row(l)));
-    const keys = [['↑↓', 'move'], ...(multi ? [['space', 'tick'], ['a', 'all']] : []), ['enter', enter], ...(multi ? [] : [['1-9', 'jump']]), ['q', back], ...(catRoom() ? [['m', 'cat']] : [])];
-    const foot = keys.map(([kk, what]) => `${bold(kk)} ${dim(what)}`).join('   ') + (multi && on.size ? dim(`   ${on.size} ticked`) : '');
+    const k2 = (kk, what) => `${bold(kk)} ${dim(what)}`;
+    let foot;
+    if (query !== null) {
+      foot = blue('/ ') + bold(query) + blue('▏') + '   ' + [k2('↑↓', 'move'), ...(multi ? [k2('tab', 'tick')] : []), k2('enter', enter), k2('esc', 'stop searching')].join('   ');
+    } else {
+      const keys = [['↑↓', 'move'], ...(grid.size ? [['←→', 'column']] : []), ...(multi ? [['space', 'tick'], ['a', 'all']] : []), ['enter', enter], ...(multi ? [] : [['1-9', 'jump']]), ['/', 'search'], ['q', back], ...(catRoom() ? [['m', 'cat']] : [])];
+      foot = keys.map(([kk, what]) => k2(kk, what)).join('   ');
+    }
+    if (multi && on.size) foot += '   ' + green(`${on.size} ticked`);
     out.push(row(fitColored(foot, W)));
-    process.stdout.write(CLEAR + out.join('\n'));
+    draw(out);
   };
   // her strip only, in place (the rest of the screen does not move)
   const paintCat = () => {
@@ -723,27 +804,53 @@ async function select({ title, sub = '', tag = '', items, multi = false, enter =
     if (!catRow) return;
     catStep(Math.max(0, W - CAT_W - 1));
     const strip4 = catStrip(W, talk);
-    process.stdout.write(strip4.map((l, k) => `\x1b[${catRow + k};1H\x1b[2K ${l}`).join(''));
+    process.stdout.write('\x1b[?2026h' + strip4.map((l, k) => `\x1b[${catRow + k};1H ${l}\x1b[K`).join('') + '\x1b[?2026l');
   };
+  const done = (v) => { process.stdout.write(CLEAR); return v; };
+  const result = () => (multi ? (on.size ? pick.filter((n) => on.has(n)).map((n) => items[n].value) : [items[cur].value]) : items[cur].value);
   for (;;) {
     paint();
     const timer = catRow ? setInterval(paintCat, 170) : null;
     const k = await key();
     if (timer) clearInterval(timer);
+    catWake();
     if (k === '\x03') { process.stdout.write('\n'); process.exit(130); }
-    state.pos = i;
+    const vis = visible();
+    const p = vis.indexOf(cur);
+    const g = grid.get(cur);
+    state.pos = Math.max(0, pick.indexOf(cur));
+    const up = k === '\x1b[A', down = k === '\x1b[B', left = k === '\x1b[D', right = k === '\x1b[C';
+    const isEnter = k === '\r' || k === '\n';
+    if (up && vis.length) { cur = vis[(p - 1 + vis.length) % vis.length]; continue; }
+    if (down && vis.length) { cur = vis[(p + 1) % vis.length]; continue; }
+    // ←→ in a column block: the next or previous column
+    if ((left || right) && g) {
+      const to = g.at + (right ? g.rows : -g.rows);
+      if (to >= 0 && to < g.run.length) cur = g.run[to];
+      else if (right) cur = g.run[g.run.length - 1];
+      else if (g.at >= g.rows) cur = g.run[0];
+      else if (query === null) return done(null);
+      continue;
+    }
+    if (query !== null) {
+      // searching: letters go to the search, enter picks, esc stops
+      if (k === '\x1b') query = null;
+      else if (k === '\x7f' || k === '\b') query = query ? query.slice(0, -1) : null;
+      else if (isEnter || right) { if (vis.length) return done(result()); }
+      else if (multi && k === '\t' && vis.length) { if (on.has(cur)) on.delete(cur); else on.add(cur); }
+      else if (/^[\x20-\x7e]+$/.test(k)) query += k;
+      continue;
+    }
     if (k === 'm' && catRoom()) { toggleCat(); continue; }
+    if (k === '/') { query = ''; continue; }
     // q, Esc, ← or backspace: back. →: same as enter.
-    if (k === 'q' || k === '\x1b' || k === '\x1b[D' || k === '\x7f' || k === '\b') { process.stdout.write(CLEAR); return null; }
-    if (k === '\x1b[A' || k === 'k') i = (i - 1 + pick.length) % pick.length;
-    else if (k === '\x1b[B' || k === 'j') i = (i + 1) % pick.length;
-    else if (multi && k === ' ') { if (on.has(i)) on.delete(i); else on.add(i); }
-    else if (multi && k === 'a') { if (on.size === pick.length) on.clear(); else pick.forEach((_, n) => on.add(n)); }
-    else if (k === '\r' || k === '\n' || k === '\x1b[C') {
-      process.stdout.write(CLEAR);
-      const cur = pick[i];
-      return multi ? (on.size ? [...on].sort((a, b) => a - b).map((n) => items[pick[n]].value) : [items[cur].value]) : items[cur].value;
-    } else if (!multi && /^[1-9]$/.test(k) && +k <= pick.length) { state.pos = +k - 1; process.stdout.write(CLEAR); return items[pick[+k - 1]].value; }
+    if (k === 'q' || k === '\x1b' || left || k === '\x7f' || k === '\b') return done(null);
+    if (k === 'k') cur = vis[(p - 1 + vis.length) % vis.length];
+    else if (k === 'j') cur = vis[(p + 1) % vis.length];
+    else if (multi && k === ' ') { if (on.has(cur)) on.delete(cur); else on.add(cur); }
+    else if (multi && k === 'a') { if (on.size === pick.length) on.clear(); else pick.forEach((n) => on.add(n)); }
+    else if (isEnter || right) return done(result());
+    else if (!multi && /^[1-9]$/.test(k) && +k <= vis.length) { state.pos = pick.indexOf(vis[+k - 1]); return done(items[vis[+k - 1]].value); }
   }
 }
 
@@ -803,6 +910,12 @@ function scoreBar(r, n) {
   const okW = ko ? Math.min(g, n - 1) : n;
   return green('█'.repeat(okW)) + red('█'.repeat(n - okW));
 }
+// 96%, green when everything passed (never rounded up to 100)
+const percent = (r) => {
+  if (!r.total) return '';
+  const p = r.ok === r.total ? 100 : Math.min(99, Math.floor((100 * r.ok) / r.total));
+  return p === 100 ? green('100%') : dim(`${p}%`);
+};
 // "before 310 · +2" when the same tests ran before
 const scoreDiff = (r, prev) => {
   if (!prev || prev.total !== r.total || prev.ok === r.ok) return '';
@@ -814,7 +927,9 @@ function lastPanel(last) {
   const r = last && last.result;
   if (!r) return { title: 'LAST RUN', lines: [dim('nothing run here yet'), '', `${bold('enter')} ${dim('tests everything')}`] };
   const ko = r.total - r.ok;
-  const lines = [`${bold(String(r.ok))} ${dim('/ ' + r.total)}   ${scoreDiff(r, last.prev)}`, scoreBar(r, 28)];
+  const lines = [`${bold(String(r.ok))} ${dim('/ ' + r.total)}  ${percent(r)}`, scoreBar(r, 28)];
+  const diff = scoreDiff(r, last.prev);
+  if (diff) lines.push(diff);
   if (ko) r.failed.slice(0, 4).forEach((f) => lines.push(red('✘ ' + f)));
   if (r.failed.length > 4) lines.push(red(`  +${r.failed.length - 4} more`));
   if (!ko) lines.push(green('✔ all checks passed'));
@@ -829,9 +944,9 @@ function projectTalk(last) {
   if (!r) return ["Hi, I'm Moulinette.", 'Enter tests everything.', watch];
   if (r.total - r.ok) {
     const n = r.failed.length;
-    return [`${n} part${n > 1 ? 's' : ''} to fix: ${r.failed.slice(0, 3).join(', ')}.`, `"Only the ${n} failed" tests just ${n > 1 ? 'those' : 'that one'}.`, watch];
+    return [`${n} part${n > 1 ? 's' : ''} to fix: ${r.failed.slice(0, 3).join(', ')}.`, `Only the ${n} failed: just ${n > 1 ? 'those' : 'that one'}, much faster.`, watch];
   }
-  return ['All green last time.', '"Test the last commit" checks what git has.', watch];
+  return ['All green last time.', 'Test the last commit: only what git has.', watch];
 }
 
 // After a run: a short card (score, what failed, Moulinette), then the keys.
@@ -840,20 +955,33 @@ function resultCard(res) {
   if (!r || !tty) return;
   const W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
   const ko = r.total - r.ok;
-  const score = `${bold(ko ? red(String(r.ok)) : green(String(r.ok)))} ${dim('/ ' + r.total)}   ${scoreBar(r, Math.max(10, Math.min(30, W - 36)))}`;
+  const cardW = Math.min(W, 66);
+  const inner = cardW - 4;
+  const score = `${bold(ko ? red(String(r.ok)) : green(String(r.ok)))} ${dim('/ ' + r.total)}  ${percent(r)}   ${scoreBar(r, Math.max(10, inner - 22))}`;
   const lines = [score];
-  if (ko) lines.push(red(`${ko} failed in ${r.failed.join(', ')}`));
-  else lines.push(r.skipped ? yellow(`no failure, ${r.skipped} not tested`) : green('all checks passed'));
-  const more = [r.warn ? yellow(`${r.warn} warning${r.warn > 1 ? 's' : ''}`) : '', scoreDiff(r, res.prev)].filter(Boolean);
+  if (ko) {
+    // every failed part, on as many lines as it takes (3 at most)
+    const parts = wrapList(r.failed.map((f) => red('✘ ' + f)), inner);
+    lines.push(...parts.slice(0, 3));
+    const shownN = parts.slice(0, 3).join(' ').split('✘').length - 1;
+    if (parts.length > 3) lines.push(red(`  +${r.failed.length - shownN} more`));
+  } else lines.push(r.skipped ? yellow(`no failure, ${r.skipped} not tested`) : green('✔ all checks passed'));
+  const more = [r.warn ? yellow(`! ${r.warn} warning${r.warn > 1 ? 's' : ''}`) : '', scoreDiff(r, res.prev)].filter(Boolean);
   if (more.length) lines.push(more.join(dim('   ')));
-  const out = ['', ...box('THIS RUN', lines, Math.min(W, 64)).map((l) => ' ' + l)];
+  const card = box('THIS RUN', lines, cardW);
+  // Moulinette beside the card when there is room, else under it
   if (catRoom() && !catHidden()) {
     const face = ko ? 'o.O' : r.skipped ? '-.-' : '^.^';
-    const say = ko ? `${r.failed.length === 1 ? 'One part' : `${r.failed.length} parts`} to fix. f tests only ${r.failed.length === 1 ? 'that one' : 'those'}.`
-      : r.skipped ? 'No failure, but some parts were not tested.' : 'All green. Commit it and push.';
-    catLines(face).forEach((l, k) => out.push(' ' + l + (k === 1 ? ' ' + dim('“' + say + '”') : '')));
+    const n = r.failed.length;
+    const say = ko ? `${n} to fix. f retries ${n === 1 ? 'it' : 'them'}.`
+      : r.skipped ? 'No KO, but not all tested.' : 'All green! Commit, push.';
+    const body = catLines(face);
+    const room = W - cardW - 3 - CAT_W;
+    if (room >= 16) {
+      body.forEach((l, k) => { card[k + 1] = padTo(card[k + 1] || '', cardW) + '  ' + l + (k === 1 ? dim(fit('“' + say + '”', room)) : ''); });
+    } else card.push(...body.map((l, k) => l + (k === 1 ? ' ' + dim(fit('“' + say + '”', W - CAT_W - 1)) : '')));
   }
-  console.log(out.join('\n'));
+  console.log(['', ...card.map((l) => ' ' + l)].join('\n'));
 }
 
 // After a run: what next. Returns 'menu', 'pick', or the next job to run.
@@ -861,15 +989,15 @@ async function afterRun(p, job, res) {
   if (!process.stdin.isTTY) return 'menu';
   resultCard(res);
   const failed = res.failed && res.failed.length ? res.failed : null;
-  const keys = [['r', 'run again']];
-  if (failed) keys.push(['f', `only the ${failed.length} failed part${failed.length > 1 ? 's' : ''}`]);
-  keys.push(['c', 'choose other parts']);
-  if (!job.commit) keys.push(['w', 'watch: run again on save']);
-  if (p.kind === 'c') keys.push(['k', 'keep the build folder']);
+  const keys = [];
+  if (failed) keys.push(['f', `only the ${failed.length} failed`]);
+  keys.push(['r', 'run again'], ['c', 'choose parts']);
+  if (!job.commit) keys.push(['w', 'watch on save']);
+  if (p.kind === 'c') keys.push(['k', 'keep the build']);
   keys.push(['enter', 'back'], ['q', 'quit']);
-  const txt = keys.map(([k, what]) => `${blue(bold(k))} ${dim(what)}`);
-  const half = Math.ceil(txt.length / 2);
-  process.stdout.write(`\n ${txt.slice(0, half).join('   ')}\n ${txt.slice(half).join('   ')} `);
+  const txt = keys.map(([k, what], n) => `${n === 0 ? badge(k, true) : blue(bold(` ${k} `))} ${n === 0 ? what : dim(what)}`);
+  const W = Math.max(40, Math.min(process.stdout.columns || 80, 112)) - 2;
+  process.stdout.write('\n' + wrapList(txt, W, '  ').map((l) => ' ' + l).join('\n') + ' ');
   for (;;) {
     const k = await key();
     if (k === 'q' || k === '\x03') { console.log(); process.exit(0); }
@@ -986,7 +1114,9 @@ async function mainMenu(start) {
     const where = (f) => {
       const rel = path.relative(dir, f.dir);
       const at = !rel ? 'this folder' : rel.startsWith('..') ? short(f.dir) : rel + '/';
-      return at + (f.current ? ` · you are in ${f.current}` : '');
+      const r = (lastJob(f.dir) || {}).result;
+      const score = r ? ` · last run ${r.ok}/${r.total}${r.ok === r.total ? ' ✔' : ''}` : '';
+      return at + (f.current ? ` · you are in ${f.current}` : '') + score;
     };
     const items = [];
     if (found.length) items.push({ section: 'Projects' }, ...found.map((f) => ({ label: f.name, hint: where(f), value: ['proj', f] })));
@@ -997,7 +1127,7 @@ async function mainMenu(start) {
     items.push({ gap: true }, { label: 'Quit', value: ['quit'] });
     const title = found.length ? `${found.length} project${found.length > 1 ? 's' : ''} found` : 'No 42 project found here';
     const talk = found.length ? ["Hi, I'm Moulinette.", 'Enter opens a project.', 'I only walk in the menus, never during a test.']
-      : ['No project here. "Open another folder"?', "Hi, I'm Moulinette."];
+      : ['No project here. Open another folder?', "Hi, I'm Moulinette."];
     const c = await select({ title, sub: short(dir), items, enter: 'open', back: 'quit', state: mainState, talk });
     if (!c || c[0] === 'quit') return;
     if (c[0] === 'proj') await projectMenu(c[1]);
@@ -1152,27 +1282,30 @@ function migrate() {
 
 // ---------------------------------------------------------------- CLI
 
-const HELP = `${bold('42next')} - tester for 42 projects. Run it in your project folder.
-Shorter: 42n (and 42 when no other tool uses that name) is the same command.
+const HELP_ROWS = [
+  ['42next', 'menu (finds the project around the current folder)'],
+  ['42next <folder>', 'menu on that folder'],
+  ['42next all', 'test the whole detected project, no menu'],
+  ['42next quick [part...]', 'same, skip the slow checks (valgrind, big benchmarks, mypy)'],
+  ['42next <part...>', 'test only these parts: ft_split, ex3, c, p100...'],
+  ['42next <file...>', 'test the parts of these files: ft_split.c, ex3/main.py'],
+  ['42next list', 'list the testable parts of the detected project'],
+  ['42next watch [part...]', 'run again each time you save a file'],
+  ['42next commit [part...]', 'test the last git commit only (what is graded)'],
+  ['42next failed', 'run again only the parts that failed last time'],
+  ['42next lint [part...]', 'only flake8 + mypy (Python), only norminette (C)'],
+  ['42next perf 500 20', 'push_swap: benchmark 500 numbers, 20 runs'],
+  ['42next clean', 'clean the project (__pycache__, .mypy_cache, .o...)'],
+  ['42next clean-pc', 'clean caches on this computer'],
+  ['42next update', 'get the latest tests now (also automatic, at each launch)'],
+];
+const HELP = `${blue(bold('42next'))} ${dim('- tester for 42 projects. Run it in your project folder.')}
+${dim('Shorter: 42n and 42 are the same command (42-cli, if you have it, stays on 42cli).')}
 
-  42next                   menu (finds the project around the current folder)
-  42next <folder>          menu on that folder
-  42next all               test the whole detected project, no menu
-  42next quick [part...]   same, skip the slow checks (valgrind, big benchmarks, mypy)
-  42next <part...>         test only these parts: ft_split, ex3, c, p100...
-  42next <file...>         test the parts of these files: ft_split.c, ex3/main.py
-  42next list              list the testable parts of the detected project
-  42next watch [part...]   run again each time you save a file
-  42next commit [part...]  test the last git commit only (what is graded)
-  42next failed            run again only the parts that failed last time
-  42next lint [part...]    only flake8 + mypy (Python), only norminette (C)
-  42next perf 500 20       push_swap: benchmark 500 numbers, 20 runs
-  42next clean             clean the project (__pycache__, .mypy_cache, .o...)
-  42next clean-pc          clean caches on this computer
-  42next update            get the latest tests now (also automatic, at each launch)
+${HELP_ROWS.map(([c, what]) => `  ${blue(c.padEnd(25))}${what}`).join('\n')}
 
-  Options go to the tester: --verbose (passing checks too), --keep (keep the
-  build folder), --quick, --no-color. Example: 42next ft_split --verbose
+  ${dim('Options go to the tester: --verbose (passing checks too), --keep (keep the')}
+  ${dim('build folder), --quick, --no-color. Example: 42next ft_split --verbose')}
 `;
 
 // A word of the command line is a part name, or a file / folder of the

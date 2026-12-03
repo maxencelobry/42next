@@ -22,11 +22,11 @@ jobs:
     name: Lint (flake8, mypy, node, bash)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - run: pip install flake8 mypy
@@ -54,15 +54,18 @@ jobs:
           - { python: "3.9", node: "18" }     # the oldest the README promises
           - { python: "3.13", node: "24" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      # setup-python has no 3.9 for the newest Ubuntu: uv brings any version
+      - name: Python ${{ matrix.python }} (uv)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          ~/.local/bin/uv venv -q --python "${{ matrix.python }}" "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
       - name: every Python file compiles
-        run: python -m compileall -q testers dev
+        run: python --version && python -m compileall -q testers dev
       - name: every tester answers --list
         run: |
           for t in testers/*/run.py; do
@@ -80,11 +83,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - name: tools the testers use
@@ -124,7 +127,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: install.sh in a fresh home, with 42-cli already there
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME/.local/bin" "$HOME/.local/share/42-cli/bin"
@@ -147,7 +150,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       # fast-forward only: stable never goes back nor forks from main

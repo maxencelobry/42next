@@ -634,6 +634,10 @@ def cases():
              want=[r"== lint =="], never=[r"has no lint check"]))
     add(Case("cli libft inside push_swap is a libft", "push_swap", None,
              cli=["list", "libft"], want=[r"^libft · "]))
+    add(Case("cli a named pipe near the project does not block", "ft_libft",
+             None, cli=["list"],
+             mutate=lambda d: (write(d + "/x.py", ""), os.mkfifo(d + "/pipe")),
+             want=[r"^libft · "], max_s=20))
     add(Case("cli a missing path is an error", "ft_libft", None,
              cli=["ft_nope.c"], want=[r"ft_nope\.c: no such file or folder"],
              rc=2))
@@ -700,6 +704,8 @@ def tree_hash(d):
             if os.path.islink(p):
                 h.update(os.readlink(p).encode())
                 continue
+            if not os.path.isfile(p):
+                continue        # a named pipe would block the open
             with open(p, "rb") as fh:
                 h.update(fh.read())
     return h.hexdigest()

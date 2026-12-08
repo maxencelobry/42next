@@ -180,7 +180,7 @@ def child_env():
 # --------------------------------------------------------------------------
 
 def normalize(text):
-    """Unify the typographic quotes of the examples with the ASCII ones
+    """Unify the typographic quotes of the PDF examples with the ASCII ones
     a program prints, ignore trailing whitespace and trailing blank lines."""
     if text is None:
         text = ""

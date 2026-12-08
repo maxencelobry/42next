@@ -149,7 +149,7 @@ SUBJECT = None     # version of the subject the checks follow (header())
 def header(title, project, note=None, verbose=False, subject=None):
     """First lines of every tester: what is tested, which subject, where.
 
-    The subject version is always shown: the checks follow that version, and a
+    The subject version is always shown: the checks follow that PDF, and a
     student with another version knows where a difference may come from.
     """
     home = os.path.expanduser("~")
@@ -304,8 +304,8 @@ class Report:
 
         The checks follow the current subject only. finish() lists these
         notes together, so the student sees at once that their project
-        follows an older version. The check itself is reported as usual (KO
-        when the current subject forbids it).
+        follows an older PDF. The check itself is reported as usual (KO when
+        the current subject forbids it).
         """
         if what not in self.old:
             self.old.append(what)
@@ -339,7 +339,7 @@ class Report:
                   f"version of the subject, 42next checks {current}:")
             for what in self.old:
                 print(f"       - {what}")
-            print(f"       {dim('get the current subject')}")
+            print(f"       {dim('get the current subject PDF on the intra')}")
         if MISSING:
             print()
             print(f"  {yellow('missing:')} {', '.join(sorted(MISSING))} "

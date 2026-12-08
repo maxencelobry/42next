@@ -562,7 +562,7 @@ def group_functions(rep, ws, build):
               detail=None if objs else "ar x extracted no .o file")
     check_functions(rep, objs, ALLOWED, sources=ws.dir)
     # global variables and file-scope statics: forbidden, as in libft and
-    # get_next_line (decided with the owner)
+    # get_next_line (decided with the owner; the v1.1 PDF does not say it)
     found = []
     for o in objs:
         res = core.run(["nm", "--defined-only", o], timeout=30)

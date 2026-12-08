@@ -32,7 +32,7 @@ time for the prompts of data/input/ is estimated from it), after the other
 groups so the machine is idle. --quick skips that part.
 
 Decisions on what the subject leaves open:
-- The example of functions_definition.json is cut in the subject: the tester
+- The example of functions_definition.json is cut in the PDF: the tester
   reads the format of the project's own data/input/functions_definition.json
   (key of the arguments, of their types, of the return type) and writes its
   function sets the same way; without that file, the format of the 42 files:

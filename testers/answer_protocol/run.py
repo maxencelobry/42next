@@ -17,7 +17,7 @@ contacted: the build runs with dead HTTP proxies, CARGO_NET_OFFLINE and
 GOPROXY=off, and a rule that installs packages (apt, sudo, pip, curl...) is
 never run.
 
-The RFC 42TAP is not part of the subject. The
+The RFC 42TAP is attached on the intra, it is not in the subject PDF. The
 message formats checked byte for byte are the ones of the subject's
 example interactions (5.5): the greeting, CONNECT, LOOK, MOVE and its
 presence events, CHAT GLOBAL and its event, TAKE, DROP, INVENTORY, TALK,

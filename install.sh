@@ -56,10 +56,16 @@ else
 	fi
 	# the last version that passed the CI (the stable branch), else main
 	if [ -d "$dir/.git" ]; then
+		# commits of this copy on no branch of GitHub, before the fetch
+		own="$(git -C "$dir" rev-list --count HEAD --not --remotes 2>/dev/null || echo 1)"
 		git -C "$dir" fetch --quiet origin
 		up=origin/main
 		git -C "$dir" rev-parse --verify --quiet refs/remotes/origin/stable >/dev/null && up=origin/stable
-		git -C "$dir" merge --ff-only --quiet "$up" 2>/dev/null || true
+		# a rewritten history (no fast-forward): a clean copy with nothing of
+		# its own takes the new one
+		git -C "$dir" merge --ff-only --quiet "$up" 2>/dev/null \
+			|| { [ "$own" = 0 ] && [ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ] \
+				&& git -C "$dir" reset --quiet --hard "$up"; } || true
 	else
 		mkdir -p "$(dirname "$dir")"
 		git clone --quiet "$repo" "$dir"

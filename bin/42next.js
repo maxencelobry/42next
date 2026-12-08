@@ -1199,6 +1199,9 @@ function update(force = false) {
   // at launch: one line while it checks, wiped once it is done
   const shown = !force && tty;
   if (shown) process.stdout.write(dim(' checking for updates…'));
+  // commits of this copy that are on no branch of GitHub (a developer's
+  // own work): counted before the fetch moves the remote branches
+  const own = git('rev-list', '--count', 'HEAD', '--not', '--remotes').stdout.trim();
   // only the fetch needs the network, so only the fetch gets a short timeout
   const fetched = gitIn(ROOT, ['fetch', '--quiet', 'origin'], { timeout: force ? 15000 : 2000 }).status === 0;
   if (shown) process.stdout.write('\r\x1b[K');
@@ -1219,7 +1222,10 @@ function update(force = false) {
   const behind = rl.stdout.trim();
   if (!behind || behind === '0') { if (force) console.log(green('42next is up to date')); return; }
   // local, no timeout: a merge killed halfway leaves a lock behind
-  const r = git('merge', '--ff-only', '--quiet', to);
+  let r = git('merge', '--ff-only', '--quiet', to);
+  // GitHub's history was rewritten (no fast-forward): a copy with nothing
+  // of its own and no local change simply takes the new one
+  if (r.status !== 0 && own === '0') r = git('reset', '--quiet', '--hard', to);
   if (r.status === 0) {
     console.log(green(`42next updated (${behind} new commit${behind === '1' ? '' : 's'}): `) + dim(git('log', '-1', '--format=%s').stdout.trim()));
     // this process still runs the old code: let the new one finish the

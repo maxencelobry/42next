@@ -31,6 +31,7 @@ dummy driver, and stdin gives empty lines (a "press Enter" goes on).
 """
 
 import ast
+import collections
 import copy
 import os
 import re
@@ -1404,6 +1405,131 @@ TARGETS = [
 # the v1.2 maps with another number of drones
 OLD_TARGETS = [("easy", r"fork", 3), ("medium", r"priority", 4)]
 CHALLENGER = 45
+# a map file bigger than this (zones x turns) gets no exact search
+FLOW_LIMIT = 60000
+
+
+class _Flow:
+    """A small min-cost flow (successive shortest paths)."""
+
+    def __init__(self):
+        self.g = []
+
+    def node(self):
+        self.g.append([])
+        return len(self.g) - 1
+
+    def edge(self, a, b, cap, cost=0):
+        self.g[a].append([b, cap, len(self.g[b]), cost])
+        self.g[b].append([a, 0, len(self.g[a]) - 1, -cost])
+        return a, len(self.g[a]) - 1
+
+    def run(self, s, t, need):
+        total = 0
+        while total < need:
+            dist = [None] * len(self.g)
+            prev = [None] * len(self.g)
+            dist[s] = 0
+            queue = collections.deque([s])
+            queued = {s}
+            while queue:
+                u = queue.popleft()
+                queued.discard(u)
+                for i, (v, cap, _, cost) in enumerate(self.g[u]):
+                    if cap > 0 and (dist[v] is None
+                                    or dist[u] + cost < dist[v]):
+                        dist[v] = dist[u] + cost
+                        prev[v] = (u, i)
+                        if v not in queued:
+                            queued.add(v)
+                            queue.append(v)
+            if dist[t] is None:
+                break
+            v = t
+            while v != s:
+                u, i = prev[v]
+                e = self.g[u][i]
+                e[1] -= 1
+                self.g[v][e[2]][1] += 1
+                v = u
+            total += 1
+        return total
+
+
+def _time_flow(m, turns):
+    """The drones as a flow over `turns` turns: a node per zone and turn
+    (its max_drones), a move costs 1 and uses its connection on the turn
+    the drone leaves, a restricted zone is reached a turn later."""
+    f = _Flow()
+    zones = [z for z in m.zones if m.kind(z) != "blocked"]
+    inn, out = {}, {}
+    for t in range(turns + 1):
+        for z in zones:
+            inn[z, t], out[z, t] = f.node(), f.node()
+            f.edge(inn[z, t], out[z, t],
+                   m.nb if z in (m.start, m.end) else m.cap(z))
+    src, dst = f.node(), f.node()
+    f.edge(src, inn[m.start, 0], m.nb)
+    f.edge(out[m.end, turns], dst, m.nb)
+    moves = {}
+    for t in range(turns):
+        for z in zones:
+            f.edge(out[z, t], inn[z, t + 1], m.nb)
+        for key, cap in m.links.items():
+            a, b = tuple(key)
+            for u, v in ((a, b), (b, a)):
+                cost = 2 if m.kind(v) == "restricted" else 1
+                if "blocked" in (m.kind(u), m.kind(v)) or t + cost > turns:
+                    continue
+                moves[f.edge(out[u, t], inn[v, t + cost], cap, 1)] = \
+                    (u, v, t + 1, key)
+    return f, src, dst, moves
+
+
+def _flow_output(m, turns, f, moves):
+    """The output of the flow: the drones follow it one by one."""
+    left = collections.defaultdict(collections.Counter)
+    for (a, i), (u, v, depart, key) in moves.items():
+        e = f.g[a][i]
+        if f.g[e[0]][e[2]][1]:
+            left[u, depart][v, key] += f.g[e[0]][e[2]][1]
+    rows = collections.defaultdict(list)
+    for d in range(1, m.nb + 1):
+        z, t = m.start, 0
+        while z != m.end and t < turns:
+            step = next((k for k, n in left[z, t + 1].items() if n), None)
+            if step is None:
+                t += 1
+                continue
+            left[z, t + 1][step] -= 1
+            z, key = step
+            if m.kind(z) == "restricted":
+                rows[t + 1].append(f"D{d}-{m.names[key]}")
+                t += 1
+            rows[t + 1].append(f"D{d}-{z}")
+            t += 1
+    return "\n".join(" ".join(rows[t]) for t in range(1, turns + 1))
+
+
+def fewest_turns(m, upper):
+    """(fewest turns of any valid output, True when an output with that
+    many turns replays clean) by an exact search between the shortest path
+    and `upper` (a valid output already took that many); (None, False) for
+    a map too big."""
+    if 2 * len(m.zones) * (upper + 1) > FLOW_LIMIT:
+        return None, False
+    low = 1
+    while low < upper:
+        mid = (low + upper) // 2
+        f, s, t, _ = _time_flow(m, mid)
+        if f.run(s, t, m.nb) == m.nb:
+            upper = mid
+        else:
+            low = mid + 1
+    f, s, t, moves = _time_flow(m, upper)
+    f.run(s, t, m.nb)
+    r = best_replay(m, Moves(_flow_output(m, upper, f, moves)))
+    return upper, not r.err and r.turns == upper
 
 
 def repo_maps(ws_dir):
@@ -1484,22 +1610,38 @@ def group_maps(ctx):
         r = check_sim(ctx, rel, m, p, None, 40)
         if r is None or r.err:
             continue
-        level, best = target_of(rel, m.nb)
+        level, target = target_of(rel, m.nb)
         if level == "challenger":
             rep.info(f"{rel}: {r.turns} turns (challenger, record "
                      f"{CHALLENGER}, optional)")
-        elif level == "old":
+            continue
+        if level == "old":
             rep.info(f"{rel}: {m.nb} drones, the map of an older subject "
                      "(v2.6: another number of drones), no optimum")
-        elif best is not None and r.turns > best:
-            near = "within" if r.turns <= best * 1.25 else "more than"
-            warn(rep, f"{rel}: {r.turns} turns, the subject's optimum is "
-                      f"{best} ({near} 25% above it)", quote="bench")
-        elif best is not None and r.turns == best:
-            rep.check(f"{rel}: the subject's optimum ({best} turns)", True)
-        elif best is not None:
-            rep.info(f"{rel}: {r.turns} turns, fewer than the subject's "
-                     f"optimum ({best}): not the map of the subject?")
+        best, exact = fewest_turns(m, r.turns)
+        table = ""
+        if target is not None and r.turns > target:
+            near = "within" if r.turns <= target * 1.25 else "more than"
+            table = (f"; the subject's optimum is {target} ({near} 25% "
+                     "above it)")
+        if best is None:
+            if table:
+                warn(rep, f"{rel}: {r.turns} turns{table}", quote="bench")
+            elif target is not None:
+                rep.check(f"{rel}: the subject's optimum ({target} turns)",
+                          True)
+        elif r.turns > best and exact:
+            warn(rep, f"{rel}: {r.turns} turns, {best} possible{table}",
+                 quote="bench" if target is not None else "fewest")
+        elif r.turns > best:
+            rep.info(f"{rel}: {r.turns} turns, at least {best} needed")
+        else:
+            rep.check(f"{rel}: fewest turns possible ({best})", True)
+        if best is not None and exact and target not in (None, best):
+            rep.info(f"{rel}: the subject's table says {target} turns, the "
+                     f"best possible on this map is {best} (exact search"
+                     + (f": {target} cannot be reached)" if target < best
+                        else ")"))
 
 
 # --------------------------------------------------------------------------

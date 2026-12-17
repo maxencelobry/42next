@@ -863,6 +863,11 @@ def chat_text(messages, add_generation_prompt=False, enable_thinking=True):
 class Tokenizer:
     """A transformers tokenizer (Qwen2TokenizerFast) look-alike."""
 
+    # the file names of Qwen2TokenizerFast (the llm_sdk of v1.2 reads them)
+    vocab_files_names = {"vocab_file": "vocab.json",
+                         "merges_file": "merges.txt",
+                         "tokenizer_file": "tokenizer.json"}
+
     def __init__(self, name="Qwen/Qwen3-0.6B"):
         self.name_or_path = name
         self.eos_token = "<|im_end|>"

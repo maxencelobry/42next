@@ -396,12 +396,59 @@ def tap_cargo(d):
         write(d + "/" + name, text)
 
 
+# an llm_sdk of v1.2 reads the tokenizer's file names, as 42's package does
+CMM_SDK_V12 = """from huggingface_hub import hf_hub_download
+from transformers import AutoTokenizer
+
+
+class Small_LLM_Model:
+    def __init__(self, model_name: str = "Qwen/Qwen3-0.6B") -> None:
+        self._name = model_name
+        self._tokenizer = AutoTokenizer.from_pretrained(model_name)
+
+    def get_path_to_vocab_file(self) -> str:
+        name = self._tokenizer.vocab_files_names.get("vocab_file",
+                                                     "vocab.json")
+        return hf_hub_download(repo_id=self._name, filename=name)
+"""
+CMM_SDK_V12_MAIN = """import json
+import os
+import sys
+
+from llm_sdk import Small_LLM_Model
+
+with open(Small_LLM_Model().get_path_to_vocab_file()) as f:
+    json.load(f)
+out = "data/output/function_calling_results.json"
+if "--output" in sys.argv:
+    out = sys.argv[sys.argv.index("--output") + 1]
+os.makedirs(os.path.dirname(out), exist_ok=True)
+with open(out, "w") as f:
+    f.write("[]")
+"""
+
+
 def cmm_old_sdk(d):
     os.makedirs(d + "/src")
     os.makedirs(d + "/llm_sdk")
     write(d + "/src/__init__.py", "")
     write(d + "/src/__main__.py", CMM_OLD_MAIN)
     write(d + "/llm_sdk/__init__.py", CMM_OLD_SDK)
+
+
+def cmm_sdk_v12(d):
+    os.makedirs(d + "/src")
+    os.makedirs(d + "/llm_sdk")
+    write(d + "/src/__init__.py", "")
+    write(d + "/src/__main__.py", CMM_SDK_V12_MAIN)
+    write(d + "/llm_sdk/__init__.py", CMM_SDK_V12)
+    os.makedirs(d + "/data/input")
+    write(d + "/data/input/function_calling_tests.json",
+          '[{"prompt": "Greet john"}]')
+    write(d + "/data/input/functions_definition.json",
+          '[{"name": "fn_greet", "description": "Greet someone.", '
+          '"parameters": {"name": {"type": "string"}}, '
+          '"returns": {"type": "string"}}]')
 
 
 def codexion_fake(d):
@@ -764,15 +811,23 @@ def cases():
              want=[r"KO +dash_name: refused with an error",
                    r"KO +object-oriented: 0 class",
                    r"KO +example input and expected output"]))
-    add(Case("flyin v2.6 subject optimum missed is a WARN", "", "flyin",
-             ["--only", "maps"],
+    # the best of each map file comes from an exact search; the subject's
+    # table is compared too (its basic capacity optimum cannot be reached)
+    add(Case("flyin v2.6 map files: exact best, the subject's table", "",
+             "flyin", ["--only", "maps", "--verbose"],
              mutate=lambda d: (write(d + "/fly.py", FLY_V26),
                                os.makedirs(d + "/maps/easy"), write(
                  d + "/maps/easy/03_basic_capacity.txt",
                  "nb_drones: 4\nstart_hub: start 0 0\nend_hub: goal 1 0\n"
-                 "connection: start-goal\n")),
-             want=[r"WARN maps/easy/03_basic_capacity\.txt: 4 turns, the "
-                   r"subject's optimum is 3 \(more than 25% above it\)"],
+                 "connection: start-goal\n"), write(
+                 d + "/maps/easy/wide.txt",
+                 "nb_drones: 4\nstart_hub: start 0 0\nend_hub: goal 1 0\n"
+                 "connection: start-goal [max_link_capacity=4]\n")),
+             want=[r"OK +maps/easy/03_basic_capacity\.txt: fewest turns "
+                   r"possible \(4\)",
+                   r"the subject's table says 3 turns, the best possible on "
+                   r"this map is 4 \(exact search: 3 cannot be reached\)",
+                   r"WARN maps/easy/wide\.txt: 4 turns, 1 possible$"],
              never=[r"^ *KO "]))
     add(Case("codexion v1.4 Makefile in coders/ is KO, older subject", "",
              "codexion", ["--only", "files"], mutate=codexion_fake,
@@ -830,6 +885,12 @@ def cases():
              want=[r"KO +llm_sdk/ is the current package",
                    r"KO +no llm_sdk method of an older subject",
                    r"older subject"]))
+    add(Case("call_me_maybe v1.2 llm_sdk runs on the test model", "",
+             "call_me_maybe", ["--only", "inputs", "--verbose"],
+             mutate=cmm_sdk_v12,
+             want=[r"OK +data/input/ files: output file written"],
+             never=[r"stops inside llm_sdk", r"vocab_files_names",
+                    r"does not emulate"]))
     add(Case("transcendence 8 points and a compose password", "",
              "transcendence", ["--only", "modules,credentials"],
              mutate=transcendence_fake,

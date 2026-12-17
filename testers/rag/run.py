@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - RAG against the machine tester (subject v1.1).
+"""42next - RAG against the machine tester (subject v2.1).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -10,10 +10,11 @@ downloads a model (HF_HUB_OFFLINE=1, no API key in the environment).
 Without the dependencies (fire, pydantic...) the runtime groups are
 skipped.
 
-The command is `python -m student` when there is a `student` package (the
-module of the subject's commands), else what `make -n run` runs, else a
-[project.scripts] entry, else a package with a __main__.py. It runs in
-temporary copies of the project, with src/ and the root on PYTHONPATH.
+The command is `python -m src` (the subject's form). Without
+src/__main__.py (a KO), the tester still runs what it finds: a `student`
+package (older subject), what `make -n run` runs, a [project.scripts]
+entry, a package with a __main__.py. It runs in temporary copies of the
+project, with src/ and the root on PYTHONPATH.
 
 The tester writes its own small repository at data/raw/vllm-0.10.1 in the
 copy (Markdown docs and Python files, a binary file, empty files,
@@ -21,34 +22,35 @@ non-ASCII text) and 10 docs + 10 code questions whose source (file and
 character range) it knows. It runs index, search, search_dataset, evaluate
 (and answer / answer_dataset when Qwen/Qwen3-0.6B is already in the
 Hugging Face cache), checks the JSON files against the subject's pydantic
-models, every source (the file exists, the range is inside it, at most
-max_chunk_size characters) and the recall@5: a correct source is found
-when a retrieved range overlaps at least 5% of it (the subject's rule).
+models, every source (written data/raw/vllm-0.10.1/<path>, the range is
+inside the file, at most max_chunk_size characters) and the recall@5: a
+correct source is found when a retrieved range overlaps at least 5% of it.
 With the vLLM attachment and the public datasets in data/ (they are not
 part of the repository), the "vllm" group does the moulinette's run:
-indexing time, recall@5 on docs and code, cold start, 1000 questions.
+indexing time, recall@5 on docs and code, 200 questions.
 
 Decisions on what the subject leaves open:
 - The recall thresholds (80% docs, 50% code) are a KO on the tester's
   corpus too: its questions share rare words with their source.
-- The 5% overlap is measured on the correct source. file_path is matched
-  by its end (vllm-0.10.1/docs/x.md, data/raw/.../docs/x.md and docs/x.md
-  are the same file); last_character_index may be inclusive or not.
-- `python -m student` may be a placeholder: another module is a WARN.
-- The output of `search` (one query) is not defined: no crash, the cold
-  start time, a WARN when the right file is not shown.
-- evaluate has no imposed arguments: they are guessed from its signature
-  (else SKIP). A recall far from the tester's own is a WARN.
-- A missing "question" field in the results is a WARN (the pydantic model
-  has it, the example JSON of the subject does not).
-- Classes that cannot be pydantic models (exceptions, Enum, Protocol...)
-  are a WARN, other classes that are not pydantic models a KO.
+- The 5% overlap is measured on the correct source; last_character_index
+  may be inclusive or not. The recall is computed even when file_path has
+  the wrong form (that is its own KO).
+- The output of `search` (one query) is only "ranked source locations": no
+  crash, a WARN when the right file is not shown.
+- A degenerate argument (missing file, malformed JSON...) must not crash;
+  an exit without any error message is a WARN.
+- The 90 s for 200 questions are measured on the whole search_dataset run
+  (index loading included).
+- Only the 8 models of the subject must be pydantic. Other classes that
+  only hold data (dataclass, NamedTuple, TypedDict, fields only) are a
+  WARN; service classes are not reported.
 - Chunk boundaries (Python chunks at line starts, text chunks at word
-  starts) are a WARN: "intelligent chunking" is not defined.
-- 2 s per answer is a WARN: it depends on the machine (GPU or not).
-- requires-python without 3.10, a module imported but missing from the
-  pyproject.toml dependencies: WARN.
---quick: no 500-character index, no 1000 questions, no answer, no vllm.
+  starts) are a WARN.
+- The subject sets no time per answer: the time is shown, and a run this
+  machine is too slow for is a SKIP.
+- requires-python that allows no version from 3.10 on, a module imported
+  but missing from the pyproject.toml dependencies: WARN.
+--quick: no 500-character index, no 200 questions, no answer, no vllm.
 """
 
 import ast
@@ -86,9 +88,9 @@ GROUPS = [
     ("cli", "Fire CLI, the 6 commands, degenerate arguments: no traceback"),
     ("index", "index on the tester's corpus, TF-IDF / BM25, "
               "max_chunk_size, chunking"),
-    ("search", "search: one query, cold start latency"),
+    ("search", "search: one query"),
     ("dataset", "search_dataset: StudentSearchResults JSON, sources, "
-                "recall@5, 1000 questions"),
+                "recall@5, 200 questions in 90 s"),
     ("evaluate", "evaluate: recall@k against the ground truth"),
     ("answer", "answer / answer_dataset with Qwen/Qwen3-0.6B (when "
                "cached)"),
@@ -96,81 +98,94 @@ GROUPS = [
              "throughput"),
 ]
 
-# Sentences of the subject (v1.1) behind every KO.
+# Sentences of the subject (v2.1) behind every KO.
 Q = {
     "crash": "If your program crashes due to unhandled exceptions during "
              "the review, it will be considered non-functional.",
-    "cli_errors": "Handle errors gracefully with clear messages. Your "
-                  "system's CLI arguments will be tested thoroughly with "
-                  "edge cases - ensure your program handles degenerate "
-                  "inputs without crashing.",
-    "fire": "Your system must provide a Command-Line Interface (CLI) using "
-            "Python Fire.",
-    "commands": "Provide a CLI using Python Fire with these commands: "
-                "index, search, search_dataset, answer, answer_dataset, "
-                "evaluate",
-    "tqdm": "Progress bars should be implemented for long-running "
-            "operations using tqdm.",
-    "pydantic": "All classes must use pydantic for validation and type "
-                "safety.",
-    "models": "The following pydantic models for type-safe data handling "
-              "must be implemented.",
-    "uv": "You must use uv as a project and package manager.",
-    "python": "You must use Python 3.10 for this project.",
+    "cli_errors": "handle degenerate inputs (empty query, nonsensical "
+                  "query, k=0, missing files, malformed JSON) gracefully. "
+                  "The CLI is tested with such edge cases and must never "
+                  "crash with an unhandled traceback.",
+    "fire": "Your system must expose a Command-Line Interface (CLI) built "
+            "with Python Fire",
+    "commands": "Every command is invoked as uv run python -m src <command> "
+                "[options]. The following commands are required: index, "
+                "search, search_dataset, answer, answer_dataset, evaluate",
+    "tqdm": "Include progress bars (tqdm) for long-running operations",
+    "pydantic": "Your data models must use pydantic for validation and type "
+                "safety: the structures you exchange between stages, such "
+                "as those in the Data Models section. Service or "
+                "orchestration classes (indexer, retriever, pipeline, etc.) "
+                "do not have to be pydantic.",
+    "models": "Implement the following pydantic models; they validate the "
+              "data exchanged between the stages.",
+    "uv": "You must use uv as your project and package manager: the "
+          "reviewer and the moulinette only run uv sync.",
+    "python": "Your activity must be written in Python 3.10 or later.",
     "repo_files": "Your repository must contain: src/ directory with your "
                   "implementation, pyproject.toml and uv.lock for "
-                  "dependency management, README.md with comprehensive "
-                  "documentation",
+                  "dependency management, a Makefile, README.md with "
+                  "comprehensive documentation",
+    "src_module": "src/: your Python module, runnable as uv run python -m "
+                  "src <command>.",
     "no_data": "Do not include large data files, model weights, or "
                "generated outputs in your repository.",
-    "method": "One of the two following retrieving methods must be "
-              "implemented, the choice is up to you: TF-IDF, BM25",
-    "qwen": "You need to use the following models: Qwen/Qwen3-0.6B "
-            "(default)",
-    "chunk_size": "The maximum chunk size is 2000 characters and it has to "
-                  "be configurable through a CLI argument.",
-    "chunking": "Your program must implement different chunking strategies "
-                "for the different types of files.",
-    "ingest": "Read and process all files from the vLLM repository",
-    "index_time": "Indexing time: 5 minutes maximum",
-    "cold": "Cold start latency: 60 seconds maximum (first retrieval after "
-            "system startup, including model loading)",
-    "warm": "Warm retrieval throughput: 90 seconds maximum for 1000 "
-            "questions (after cold start)",
-    "recall": "Recall@5: 80% on docs questions and 50% on code",
-    "fields": "Each result must include: file_path, first_character_index, "
-              "last_character_index",
-    "topk": "Return top-k most relevant code snippets for any query",
+    "method": "For retrieval itself, implement at least one of the two "
+              "classic lexical methods. The choice is yours: TF-IDF, BM25.",
+    "qwen": "You need to use the following model: Qwen/Qwen3-0.6B (default)",
+    "chunk_size": "Chunk size is configurable through a CLI argument "
+                  "(--max_chunk_size), with a default of 2000 characters. "
+                  "Do not go above it",
+    "chunking": "your program must implement two distinct chunking "
+                "strategies: Python code chunking, Markdown / text chunking.",
+    "ingest": "Read the files you judge useful from the vLLM repository "
+              "shipped in the attachments, split each one into chunks, and "
+              "persist an index",
+    "index_time": "Indexing time: at most 5 minutes for the whole corpus.",
+    "warm": "Retrieval throughput: at most 90 seconds for 200 questions.",
+    "recall": "Recall@5: at least 80% on docs questions and 50% on code "
+              "questions.",
+    "fields": "Each result is a source location: a file_path and the "
+              "character range (first_character_index, "
+              "last_character_index) it covers",
+    "topk": "Given a question, your system returns the top-k most relevant "
+            "snippets.",
     "search_out": "For search operations: Use StudentSearchResults model "
                   "with: search_results: List of MinimalSearchResults "
-                  "containing question_id and retrieved_sources; k: Number "
-                  "of results requested",
+                  "containing question_id, question and retrieved_sources; "
+                  "k: Number of results requested",
     "answer_out": "For answer generation: Use StudentSearchResultsAndAnswer "
                   "model with: search_results: List of MinimalAnswer "
-                  "containing question_id, retrieved_sources, and answer",
-    "source": "Each MinimalSource contains: file_path: Full path to the "
-              "source file; first_character_index: Starting character "
-              "position; last_character_index: Ending character position",
-    "index_cmd": "uv run python -m student index --max_chunk_size 2000",
-    "search_dataset_cmd": "uv run python -m student search_dataset "
+                  "containing question_id, question, retrieved_sources, and "
+                  "answer",
+    "source": "file_path: path to the source file, relative to your project "
+              "root and written exactly as in the ingested corpus (e.g. "
+              "data/raw/vllm-0.10.1/...); it is compared verbatim to the "
+              "reference",
+    "index_cmd": "uv run python -m src index --max_chunk_size 2000",
+    "search_cmd": "search <query> --k <int>: Return the top-k sources for a "
+                  "single query.",
+    "search_dataset_cmd": "uv run python -m src search_dataset "
                           "--dataset_path data/datasets/UnansweredQuestions/"
                           "dataset_docs_public.json --k 10 --save_directory "
-                          "data/output/search_results",
+                          "data/output/search_results/UnansweredQuestions",
     "saved": "Saved student_search_results to data/output/search_results/"
-             "dataset_docs_public.json",
-    "answer_cmd": 'uv run python -m student answer "How to configure '
-                  'OpenAI server?" --k 10',
-    "answer_dataset_cmd": "uv run python -m student answer_dataset "
+             "UnansweredQuestions/dataset_docs_public.json",
+    "answer_cmd": "answer <query> --k <int>: Answer a single query using "
+                  "the retrieved context.",
+    "answer_dataset_cmd": "uv run python -m src answer_dataset "
                           "--student_search_results_path data/output/"
-                          "search_results/dataset_docs_public.json "
-                          "--save_directory data/output/"
-                          "search_results_and_answer",
+                          "search_results/UnansweredQuestions/"
+                          "dataset_docs_public.json --save_directory "
+                          "data/output/search_results_and_answer/"
+                          "UnansweredQuestions",
     "processed": "Ingestion complete! Indices saved under data/processed/",
-    "evaluate": "Implement recall@k metric to measure retrieval quality",
-    "answer_time": "Answer questions in maximum 2 seconds per question",
-    "generate": "Use Qwen/Qwen3-0.6B model to generate natural language "
-                "answers",
-    "flake8": "Your project must adhere to the flake8 coding standard.",
+    "evaluate": "evaluate --student_search_results_path <path> "
+                "--dataset_path <path>: Report your own recall@k against a "
+                "ground-truth dataset, for your own testing.",
+    "generate": "With the right snippets retrieved, the system generates a "
+                "natural-language answer using Qwen/Qwen3-0.6B.",
+    "flake8": "Your activity must adhere to the flake8 coding standard.",
     "mypy": "Use mypy for static type checking. All functions must pass "
             "mypy without errors.",
     "docstring": "Include docstrings in functions and classes following "
@@ -776,9 +791,10 @@ class Corpus:
     """The files of a repository: given as {rel: text}, or read from a
     folder when asked."""
 
-    def __init__(self, files=None, root=None):
+    def __init__(self, files=None, root=None, prefix=RAW_REL + "/"):
         self.files = {}
         self.root = root
+        self.prefix = prefix    # file_path = prefix + path in the repository
         self.lock = threading.Lock()
         rels = []
         if files is not None:
@@ -821,6 +837,7 @@ class Problems:
 
     def __init__(self):
         self.items = {}         # label -> [severity, quote, count, examples]
+        self.old = []           # notes for rep.old_subject
 
     def add(self, sev, label, quote, example):
         it = self.items.setdefault(label, [sev, quote, 0, []])
@@ -832,6 +849,8 @@ class Problems:
         return [lb for lb, it in self.items.items() if it[0] == "KO"]
 
     def report(self, rep, prefix):
+        for what in self.old:
+            rep.old_subject(what)
         for label, (sev, quote, n, ex) in self.items.items():
             detail = "\n".join(ex) + (f"\n... {n} in all" if n > len(ex)
                                       else "")
@@ -881,9 +900,10 @@ def validate(data, qids, k, corpus, answers=False):
                    f"{where}: {qid!r} again")
             continue
         if "question" not in r:
-            pb.add("WARN", "no \"question\" field (MinimalSearchResults "
-                   "has one)", "search_out", f"{where}: keys "
-                   + ", ".join(sorted(r)))
+            pb.add("KO", "a \"question\" field in each result", out_q,
+                   f"{where}: keys " + ", ".join(sorted(r)))
+            if "results without a \"question\" field" not in pb.old:
+                pb.old.append("results without a \"question\" field")
         elif not isinstance(r["question"], str):
             pb.add("KO", "question: a string", out_q,
                    f"{where}: {short_json(r['question'])}")
@@ -903,9 +923,6 @@ def validate(data, qids, k, corpus, answers=False):
         if len(srcs) > k:
             pb.add("KO", f"at most k ({k}) retrieved sources", "topk",
                    f"{where}: {len(srcs)} sources")
-        elif len(srcs) < k:
-            pb.add("WARN", f"fewer than k ({k}) retrieved sources", "topk",
-                   f"{where}: {len(srcs)}")
         got = []
         spans = set()
         for j, s in enumerate(srcs):
@@ -932,9 +949,13 @@ def validate(data, qids, k, corpus, answers=False):
                        "(0 <= first < last <= length)", "source",
                        f"{sw}: {fp} [{a}, {b}], the file has {n} "
                        "characters")
-            if os.path.isabs(fp):
-                pb.add("WARN", "absolute file_path (it holds the "
-                       "machine's folders)", "source", f"{sw}: {fp}")
+            if fp != corpus.prefix + rel:
+                pb.add("KO", f"file_path written as in the corpus "
+                       f"({corpus.prefix}<path>)", "source",
+                       f"{sw}: {fp!r}, expected {corpus.prefix + rel!r}")
+                if os.path.isabs(fp) and \
+                        "an absolute file_path" not in pb.old:
+                    pb.old.append("an absolute file_path")
             if (rel, a, b) in spans:
                 pb.add("WARN", "the same range twice in one result",
                        "topk", f"{sw}: {fp} [{a}, {b}]")
@@ -1192,6 +1213,8 @@ def entry_head(name, entry):
 
 def find_command(top):
     """(argv after python, shown form, how found) or (None, None, why)."""
+    if os.path.isfile(os.path.join(top, "src", "__main__.py")):
+        return ["-m", "src"], "python -m src", "src/__main__.py"
     for base in ("src", "."):
         if os.path.isfile(os.path.join(top, base, "student",
                                        "__main__.py")):
@@ -1222,8 +1245,6 @@ def find_command(top):
         name, entry = next(iter(scripts.items()))
         head, shown = entry_head(name, entry)
         return head, shown, "[project.scripts] of pyproject.toml"
-    if os.path.isfile(os.path.join(top, "src", "__main__.py")):
-        return ["-m", "src"], "python -m src", "src/__main__.py"
     for base in ("src", "."):
         try:
             names = sorted(os.listdir(os.path.join(top, base)))
@@ -1246,8 +1267,8 @@ def find_command(top):
         mains.sort(key=lambda n: (not re.search(r"main|cli|rag", n), n))
         return [mains[0]], f"python {mains[0]}", \
             f"{mains[0]} (has a __main__ block)"
-    return None, None, "no student package, no `run` rule running Python, " \
-        "no [project.scripts], no __main__.py"
+    return None, None, "no src/__main__.py, no `run` rule running " \
+        "Python, no [project.scripts], no __main__.py"
 
 
 def child_env(cwd):
@@ -1539,7 +1560,7 @@ def run_dataset(ctx, top, cmd, input_flag, input_rel, save_rel, k=None,
 
 def report_result(ctx, label, res, cmd_quote, slow_ok=False):
     """KO / SKIP for a *_dataset run; the JSON data when there is one.
-    slow_ok: a timeout is a WARN (a model on this machine's CPU)."""
+    slow_ok: a timeout is a SKIP (a model on this machine's CPU)."""
     rep = ctx.rep
     out = res.out
     where = "run: " + ctx.shown(res.args)
@@ -1550,9 +1571,8 @@ def report_result(ctx, label, res, cmd_quote, slow_ok=False):
            detail=traceback_tail(out.all) + "\n" + where)
         return None
     if out.timed_out and slow_ok:
-        warn(rep, f"{label}: {out.status()} (stopped)", "the model runs on "
-             "this machine's CPU: the evaluation machine may be faster\n"
-             + where, "answer_time")
+        rep.skip(label, f"{out.status()}: the model is too slow on this "
+                 "machine's CPU (the subject sets no time per answer)")
         return None
     if out.timed_out:
         ko(rep, f"{label}: finishes", False, "crash", got=out.status(),
@@ -1703,28 +1723,35 @@ def canon_dist(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def py310_ok(spec):
-    """Does a requires-python specifier allow 3.10?"""
+def py_allows(spec, minor):
+    """Does a requires-python specifier allow Python 3.<minor>?"""
+    want = f"3.{minor}"
     for part in spec.split(","):
         m = re.match(r"\s*(~=|==|!=|<=|>=|<|>)\s*([\d.*]+)", part)
         if not m:
             continue
         op, ver = m.groups()
         if "*" in ver:
-            want = ver.replace(".*", "")
-            hit = "3.10".startswith(want) or want == "3"
+            pre = ver.replace(".*", "")
+            hit = want == pre or want.startswith(pre + ".") or pre == "3"
             if (op == "==") != hit:
                 return False
             continue
         v = tuple(int(x) for x in ver.split(".") if x.isdigit())
-        me = (3, 10, 99) if op in ("<=", ">") else (3, 10, 0)
+        me = (3, minor, 99) if op in ("<=", ">") else (3, minor, 0)
         cmp = (me > v) - (me < v)
         if op == ">=" and cmp < 0 or op == ">" and cmp <= 0 or \
-                op == "<" and cmp >= 0 or op == "<=" and (3, 10) > v[:2] or \
-                op == "==" and v[:2] != (3, 10) or \
-                op == "~=" and (3, 10) < v[:2]:
+                op == "<" and cmp >= 0 or \
+                op == "<=" and (3, minor) > v[:2] or \
+                op == "==" and v[:2] != (3, minor) or \
+                op == "~=" and (3, minor) < v[:2]:
             return False
     return True
+
+
+def py310_ok(spec):
+    """Does a requires-python specifier allow Python 3.10 or later?"""
+    return any(py_allows(spec, minor) for minor in range(10, 16))
 
 
 def group_files(ctx):
@@ -1762,18 +1789,16 @@ def group_files(ctx):
         if not re.search(r"__pycache__|\*\.py\[?c", text):
             warn(rep, ".gitignore does not ignore __pycache__ / *.pyc",
                  quote="gitignore")
-    ok = ctx.head is not None
-    ko(rep, "command of the program found", ok, "commands",
-       got=None if ok else ctx.how,
-       expected="src/student/__main__.py (python -m student), a `run` rule, "
-                "[project.scripts] or a package with __main__.py")
-    if ok:
+    ok = ctx.head == ["-m", "src"]
+    ko(rep, "src/__main__.py: runs as `python -m src <command>`", ok,
+       "src_module", got=None if ok else (
+           f"no src/__main__.py, found: {ctx.shown_head} ({ctx.how})"
+           if ctx.head else ctx.how))
+    if ctx.head == ["-m", "student"]:
+        rep.old_subject("the commands run as `python -m student` (now "
+                        "`python -m src`)")
+    if ctx.head is not None:
         rep.info(f"program: {ctx.shown(['<command>'])}  (from {ctx.how})")
-        if ctx.head != ["-m", "student"]:
-            warn(rep, "no `student` module: the subject's commands run "
-                 "`uv run python -m student ...`",
-                 f"found: {ctx.shown_head} (fine if `student` is only a "
-                 "placeholder in the subject)", "index_cmd")
     if ctx.python_name == "python3":
         rep.info("no .venv in the project: the program runs with python3 "
                  "(make install / uv sync makes .venv)")
@@ -1792,8 +1817,8 @@ def check_pyproject(ctx, top):
         req = m.group(1) if m else None
     pin = read_text(os.path.join(top, ".python-version"))
     if req and not py310_ok(req):
-        warn(rep, f"requires-python = \"{req}\" does not allow Python 3.10",
-             quote="python")
+        warn(rep, f"requires-python = \"{req}\" allows no Python from 3.10 "
+             "on", quote="python")
     if pin and re.match(r"\s*3\.(\d+)", pin) and \
             int(re.match(r"\s*3\.(\d+)", pin).group(1)) < 10:
         warn(rep, f".python-version: {pin.strip()} (older than 3.10)",
@@ -2076,6 +2101,22 @@ def pydantic_kind(classes, name, pyd_dataclass, seen=None):
     return other
 
 
+def data_only(node):
+    """A class that only holds data: a (non pydantic) dataclass, a
+    NamedTuple / TypedDict, or a body of annotated fields only."""
+    bases = {ast.unparse(b).split(".")[-1] for b in node.bases}
+    if bases & {"NamedTuple", "TypedDict"}:
+        return True
+    if any(re.match(r"(dataclasses\.)?dataclass\b", ast.unparse(d))
+           for d in node.decorator_list):
+        return True
+    if bases - {"object"}:
+        return False
+    body = [x for x in node.body if not (
+        isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant))]
+    return bool(body) and all(isinstance(x, ast.AnnAssign) for x in body)
+
+
 def group_models(ctx):
     rep = ctx.rep
     rep.section("models")
@@ -2088,26 +2129,26 @@ def group_models(ctx):
               for node in ast.walk(tree)
               if isinstance(node, ast.ImportFrom) and node.module and
               node.module.startswith("pydantic.dataclasses")}
-    bad, other = [], []
+    plain = []
     for name, (node, rel) in sorted(classes.items(),
                                     key=lambda x: (x[1][1], x[1][0].lineno)):
-        kind = pydantic_kind(classes, name, pyd_dc)
-        if kind == "model":
-            continue
-        (other if kind == "other" else bad).append(
-            f"{rel}:{node.lineno} class {name}")
-    ko(rep, f"every class is a pydantic model ({len(classes)} classes)",
-       not bad, "pydantic", got=None if not bad else
-       f"{len(bad)} not a pydantic model", detail="\n".join(bad[:8])
-       if bad else None)
-    if other:
-        warn(rep, f"{len(other)} class(es) that cannot be pydantic models "
-             "(exceptions, Enum...)", "\n".join(other[:6]), "pydantic")
+        if name not in MODELS and data_only(node) and \
+                pydantic_kind(classes, name, pyd_dc) != "model":
+            plain.append(f"{rel}:{node.lineno} class {name}")
+    if plain:
+        warn(rep, f"{len(plain)} data class(es) that are not pydantic "
+             "models", "\n".join(plain[:6]) + "\nthey only hold data: if "
+             "they go from one stage to another, the subject wants pydantic",
+             "pydantic")
     for model, fields in MODELS.items():
         if model not in classes:
             ko(rep, f"model {model}", False, "models", got="no such class")
             continue
         node, rel = classes[model]
+        if pydantic_kind(classes, model, pyd_dc) != "model":
+            ko(rep, f"model {model} is a pydantic model", False, "models",
+               got="not a pydantic BaseModel", detail=f"{rel}:{node.lineno}")
+            continue
         have = class_fields(classes, model)
         miss = [f for f in fields if f not in have]
         if miss:
@@ -2220,6 +2261,12 @@ def group_repo(ctx):
 # group: cli
 # --------------------------------------------------------------------------
 
+def EVAL_ARGS(results_rel, truth_rel):
+    """evaluate's arguments, as the subject writes them."""
+    return ["--student_search_results_path", results_rel, "--dataset_path",
+            truth_rel]
+
+
 def eval_args(ctx, results_rel, truth_rel, k=10):
     """The arguments of evaluate, guessed from its signature: None when
     they cannot be."""
@@ -2297,6 +2344,8 @@ def cli_cases(ctx):
           "--save_directory", bad + "a_file"], False),
         ("search with an empty query", "pipe", ["search", "", "--k", "5"],
          False),
+        ("search with a nonsensical query", "pipe",
+         ["search", "%%% ??? ### qzxv", "--k", "5"], False),
         ("search --k 0", "pipe", ["search", q, "--k", "0"], False),
         ("search --k -3", "pipe", ["search", q, "--k", "-3"], False),
         ("search --k abc", "pipe", ["search", q, "--k", "abc"], False),
@@ -2307,10 +2356,9 @@ def cli_cases(ctx):
          ["answer_dataset", "--student_search_results_path",
           bad + "missing.json", "--save_directory", "42next_out/c8"], True),
     ]
-    ev = eval_args(ctx, bad + "missing.json", bad + "missing2.json")
-    if ev:
-        cases.append(("evaluate, files do not exist", "pipe",
-                      ["evaluate"] + ev, True))
+    cases.append(("evaluate, files do not exist", "pipe",
+                  ["evaluate"] + EVAL_ARGS(bad + "missing.json",
+                                           bad + "missing2.json"), True))
     return cases
 
 
@@ -2348,8 +2396,8 @@ def report_case(ctx, label, out, args, strict):
         ko(rep, f"{label}: the program stops", False, "cli_errors",
            got=out.status(), detail=where)
     elif strict and not ERRORISH.search(out.all):
-        ko(rep, f"{label}: a clear error message", False, "cli_errors",
-           got=f"{out.status()}, output: {tail(out.all, 2)}", detail=where)
+        warn(rep, f"{label}: no error message ({out.status()})",
+             f"output: {tail(out.all, 2)}\n{where}", "cli_errors")
     else:
         rep.check(f"{label}: " + ("error message" if strict else
                                   "no traceback") + f" ({out.status()})",
@@ -2566,22 +2614,20 @@ def group_search(ctx):
         ko(rep, "search: no crash", False, "crash", got=out.status(),
            detail=traceback_tail(out.all) + "\n" + where)
         return
-    if out.timed_out or out.elapsed > 60:
-        ko(rep, "search: cold start in 60 s at most", False, "cold",
-           got=f"{out.elapsed:.0f}s", detail=where)
+    if out.timed_out:
+        warn(rep, f"search: {out.status()} (stopped)", where, "search_cmd")
         return
     if out.fire_error or out.rc != 0:
-        ko(rep, "search \"<question>\" --k 5 works", False, "answer_cmd",
+        ko(rep, "search \"<question>\" --k 5 works", False, "search_cmd",
            got=f"{out.status()}: {tail(out.all, 3)}", detail=where)
         return
-    rep.check(f"search, cold start: {out.elapsed:.1f}s (at most 60 s)",
-              True)
+    rep.check(f"search \"<question>\" --k 5: {out.elapsed:.1f}s", True)
     base = os.path.basename(QUESTIONS[0].rel)
     if base in out.all:
         rep.check(f"search shows the file of the answer ({base})", True)
     else:
         warn(rep, f"search does not show the file of the answer ({base})",
-             f"output: {tail(out.all, 3)}\n{where}", "topk")
+             f"output: {tail(out.all, 3)}\n{where}", "search_cmd")
 
 
 def keyword_check(ctx, parsed, corpus):
@@ -2659,9 +2705,9 @@ def group_dataset(ctx):
         rep.info(f"file_path form: {p.prefix or ''}<path in the "
                  "repository>")
     if ctx.args.quick:
-        core.quick_skip(rep, "1000 questions")
+        core.quick_skip(rep, "200 questions")
         return
-    thousand(ctx, p)
+    throughput(ctx, p)
 
 
 def missed(parsed, truth):
@@ -2676,31 +2722,29 @@ def missed(parsed, truth):
     return "\n".join(out[:4])
 
 
-def thousand(ctx, p):
+def throughput(ctx, p):
     rep = ctx.rep
-    rel = "42next_data/UnansweredQuestions/dataset_1000.json"
-    qs = [{"question_id": f"t{i:04d}",
+    rel = "42next_data/UnansweredQuestions/dataset_200.json"
+    qs = [{"question_id": f"t{i:03d}",
            "question": QUESTIONS[i % len(QUESTIONS)].text}
-          for i in range(1000)]
+          for i in range(200)]
     write_json(os.path.join(p.top, rel), {"rag_questions": qs})
     res = run_dataset(ctx, p.top, "search_dataset", "--dataset_path", rel,
-                      "data/output/search_1000", 10, timeout=210)
-    label = "search_dataset, 1000 questions"
+                      "data/output/search_200", 10, timeout=150)
+    label = "search_dataset, 200 questions"
     if res.out.timed_out:
-        ko(rep, f"{label} in 90 s after the cold start", False, "warm",
-           got=res.out.status(), detail="run: " + ctx.shown(res.args))
+        ko(rep, f"{label} in 90 s", False, "warm", got=res.out.status(),
+           detail="run: " + ctx.shown(res.args))
         return
     data = report_result(ctx, label, res, "search_dataset_cmd")
     if data is None:
         return
-    cold = p.cold.elapsed if p.cold is not None and p.cold.ok() else 0.0
-    warm = max(0.0, res.out.elapsed - cold)
-    ko(rep, f"{label}: {res.out.elapsed:.1f}s - cold start {cold:.1f}s = "
-       f"{warm:.1f}s (at most 90 s)", warm <= 90, "warm")
+    ko(rep, f"{label}: {res.out.elapsed:.1f}s (at most 90 s)",
+       res.out.elapsed <= 90, "warm")
     pb, parsed = validate(data, {q["question_id"] for q in qs}, 10,
                           Corpus(CORPUS))
-    if len(parsed) != 1000:
-        ko(rep, f"{label}: 1000 results", False, "search_out",
+    if len(parsed) != 200:
+        ko(rep, f"{label}: 200 results", False, "search_out",
            got=f"{len(parsed)}")
 
 
@@ -2729,7 +2773,20 @@ def group_evaluate(ctx):
                answered([q for q in QUESTIONS if q.kind == "docs"],
                         p.prefix))
     results_rel = os.path.relpath(res.path, p.top)
-    args = eval_args(ctx, results_rel, truth_rel)
+    args = EVAL_ARGS(results_rel, truth_rel)
+    out = ctx.run(p.top, ["evaluate"] + args, 120)
+    if not out.fire_error:
+        rep.check("evaluate --student_search_results_path --dataset_path "
+                  "accepted", True)
+    elif outcome_skip(ctx, out, "evaluate"):
+        return
+    else:
+        ko(rep, "evaluate --student_search_results_path --dataset_path "
+           "accepted", False, "evaluate", got=tail(out.all, 2),
+           detail="run: " + ctx.shown(["evaluate"] + args))
+        args = eval_args(ctx, results_rel, truth_rel)
+        if args is not None and args != EVAL_ARGS(results_rel, truth_rel):
+            out = ctx.run(p.top, ["evaluate"] + args, 120)
     if args is None:
         st = static(ctx)
         fn = st.fire_commands().get("evaluate") or \
@@ -2738,7 +2795,6 @@ def group_evaluate(ctx):
         rep.skip("evaluate", f"its arguments could not be guessed: "
                  f"evaluate({sig})")
         return
-    out = ctx.run(p.top, ["evaluate"] + args, 120)
     where = "run: " + ctx.shown(["evaluate"] + args)
     if outcome_skip(ctx, out, "evaluate"):
         return
@@ -2849,10 +2905,9 @@ def group_answer(ctx):
     if outcome_skip(ctx, one, "answer"):
         return
     if one.timed_out:
-        warn(rep, f"answer: {one.status()} (stopped)", "the model runs on "
-             "this machine's CPU: the evaluation machine may be faster\n"
-             + where, "answer_time")
-        rep.skip("answer_dataset", "answer was too slow on this machine")
+        rep.skip("answer, answer_dataset", f"answer: {one.status()}, the "
+                 "model is too slow on this machine's CPU (the subject sets "
+                 "no time per answer)", count=2)
         return
     if one.broken():
         ko(rep, "answer: no crash", False, "crash", got=one.status(),
@@ -2889,12 +2944,8 @@ def group_answer(ctx):
                   f"{len(parsed)} answers", True)
     per = max(0.0, (ans.out.elapsed - one.elapsed)) if one.ok() else \
         ans.out.elapsed / 2
-    if per > 2:
-        warn(rep, f"about {per:.1f}s per answer on this machine (model "
-             "load left out)", "the evaluation machine may have a GPU",
-             "answer_time")
-    else:
-        rep.check(f"about {per:.1f}s per answer", True)
+    rep.info(f"about {per:.1f}s per answer on this machine (model load "
+             "left out; the subject sets no limit)")
 
 
 # --------------------------------------------------------------------------
@@ -2970,7 +3021,8 @@ def group_vllm(ctx):
     names = [n for n in os.listdir(raw) if os.path.isdir(os.path.join(raw,
                                                                       n))]
     root = repo_root(os.path.join(raw, names[0])) if names else raw
-    corpus = Corpus(root=root)
+    corpus = Corpus(root=root, prefix=norm_path(os.path.relpath(
+        root, c.dir)) + "/")
     rep.info(f"attachment: {len(corpus.rels)} files, copied in "
              f"{time.monotonic() - start:.0f}s")
     out = ctx.run(c.dir, ["index", "--max_chunk_size", "2000"],
@@ -2985,8 +3037,7 @@ def group_vllm(ctx):
         ko(rep, "search on the attachment", False, "crash",
            got=cold.status(), detail=traceback_tail(cold.all))
     else:
-        ko(rep, f"cold start: {cold.elapsed:.1f}s (at most 60 s)",
-           cold.elapsed <= 60, "cold")
+        rep.info(f"search on the attachment: {cold.elapsed:.1f}s")
     questions = {}
     for kind, (un, an) in sorted(sets.items()):
         rel_un = os.path.relpath(un, ctx.project)
@@ -3005,7 +3056,6 @@ def group_vllm(ctx):
                               corpus)
         pb.report(rep, f"{kind}: ")
         truth = {}
-        forms = set()
         for q in (truth_ds or {}).get("rag_questions", []):
             srcs = []
             for s in q.get("sources", []) if isinstance(q, dict) else []:
@@ -3015,8 +3065,6 @@ def group_vllm(ctx):
                         is_int(s.get("last_character_index")):
                     srcs.append((rel, s["first_character_index"],
                                  s["last_character_index"]))
-                    fp = norm_path(s["file_path"])
-                    forms.add(fp[:len(fp) - len(rel)])
             if srcs:
                 truth[q["question_id"]] = srcs
         r = {k: recall_at(parsed, truth, k) for k in (1, 3, 5, 10)}
@@ -3024,28 +3072,21 @@ def group_vllm(ctx):
         ko(rep, f"{kind}: recall@5 {r[5]:.3f} (at least {need:.1f}; @1 "
            f"{r[1]:.3f}, @3 {r[3]:.3f}, @10 {r[10]:.3f}, "
            f"{len(truth)} questions)", r[5] >= need, "recall")
-        mine = prefix_of(parsed)
-        if forms and mine not in forms:
-            warn(rep, f"{kind}: file_path written \"{mine}<path>\", the "
-                 f"dataset writes \"{sorted(forms)[0]}<path>\"",
-                 "the moulinette may compare them as they are", "source")
     qs = [q for kind in questions for q in questions[kind]]
     if not qs:
         return
-    rel = "42next_data/dataset_1000.json"
+    rel = "42next_data/dataset_200.json"
     write_json(os.path.join(c.dir, rel), {"rag_questions": [
-        {"question_id": f"t{i:04d}", "question": qs[i % len(qs)]["question"]}
-        for i in range(1000)]})
+        {"question_id": f"t{i:03d}", "question": qs[i % len(qs)]["question"]}
+        for i in range(200)]})
     res = run_dataset(ctx, c.dir, "search_dataset", "--dataset_path", rel,
-                      "data/output/search_1000", 10, 300)
+                      "data/output/search_200", 10, 150)
     if res.out.broken() or not res.out.ok():
-        ko(rep, "1000 questions of the attachment", False, "warm",
+        ko(rep, "200 questions of the attachment", False, "warm",
            got=res.out.status(), detail=tail(res.out.all, 3))
         return
-    base = cold.elapsed if cold.ok() else 0.0
-    warm = max(0.0, res.out.elapsed - base)
-    ko(rep, f"1000 questions: {res.out.elapsed:.0f}s - cold start "
-       f"{base:.0f}s = {warm:.0f}s (at most 90 s)", warm <= 90, "warm")
+    ko(rep, f"200 questions of the attachment: {res.out.elapsed:.0f}s (at "
+       "most 90 s)", res.out.elapsed <= 90, "warm")
 
 
 # --------------------------------------------------------------------------
@@ -3066,7 +3107,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("RAG against the machine", args.project, subject="1.1",
+    core.header("RAG against the machine", args.project, subject="2.1",
                 note="runs index / search_dataset / evaluate on a small "
                      "repository written by the tester, in temporary "
                      "copies, with the project's .venv; no download",

@@ -170,6 +170,89 @@ if __name__ == "__main__":
 '''
 
 
+# file_path without data/raw/, no "question" field (older example JSON)
+RAG_FAKE_PATHS = RAG_FAKE.replace(
+    '"file_path": "README.md", "first_character_index": 0,\n'
+    '               "last_character_index": 999999}',
+    '"file_path": "vllm-0.10.1/README.md",\n'
+    '               "first_character_index": 0, "last_character_index": 20}'
+).replace('"question": q["question"],\n                ', "")
+
+RAG_MODELS = '''"""Data models and services."""
+from typing import List
+
+from pydantic import BaseModel
+
+
+class MinimalSource:
+    """Not a pydantic model."""
+
+    file_path: str
+    first_character_index: int
+    last_character_index: int
+
+
+class UnansweredQuestion(BaseModel):
+    """A question."""
+
+    question_id: str
+    question: str
+
+
+class AnsweredQuestion(UnansweredQuestion):
+    """A question with its answer."""
+
+    sources: List[MinimalSource]
+    answer: str
+
+
+class RagDataset(BaseModel):
+    """Questions."""
+
+    rag_questions: List[AnsweredQuestion | UnansweredQuestion]
+
+
+class MinimalSearchResults(BaseModel):
+    """Search results of one question."""
+
+    question_id: str
+    question: str
+    retrieved_sources: List[MinimalSource]
+
+
+class MinimalAnswer(MinimalSearchResults):
+    """An answer."""
+
+    answer: str
+
+
+class StudentSearchResults(BaseModel):
+    """Search results."""
+
+    search_results: List[MinimalSearchResults]
+    k: int
+
+
+class StudentSearchResultsAndAnswer(BaseModel):
+    """Answers."""
+
+    search_results: List[MinimalAnswer]
+    k: int
+
+
+class Retriever:
+    """A service class: no pydantic needed."""
+
+    def __init__(self) -> None:
+        """Nothing."""
+        self.index: dict[str, int] = {}
+
+    def search(self, query: str) -> list[str]:
+        """Nothing."""
+        return [query]
+'''
+
+
 CMM_NO_MODEL = '''import argparse
 import json
 import os
@@ -502,6 +585,18 @@ def cases():
              mutate=lambda d: write(d + "/rag.py", RAG_FAKE),
              want=[r"KO +docs: character range inside the file",
                    r"KO +docs recall@5 0\.00"]))
+    add(Case("rag v2.1 file_path as in the corpus, a question field", "",
+             "rag", ["--only", "dataset", "--quick"],
+             mutate=lambda d: write(d + "/rag.py", RAG_FAKE_PATHS),
+             want=[r"KO +docs: file_path written as in the corpus",
+                   r"KO +docs: a \"question\" field in each result",
+                   r"older subject"]))
+    add(Case("rag v2.1 only the data models must be pydantic", "", "rag",
+             ["--only", "models"],
+             mutate=lambda d: (os.makedirs(d + "/src", exist_ok=True),
+                               write(d + "/src/models.py", RAG_MODELS)),
+             want=[r"KO +model MinimalSource is a pydantic model"],
+             never=[r"every class", r"Retriever"]))
     add(Case("call_me_maybe no model, tracebacks, wrong types are KO", "",
              "call_me_maybe", ["--only", "errors,output,choice"],
              mutate=lambda d: (os.makedirs(d + "/src", exist_ok=True),

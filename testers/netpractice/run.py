@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - NetPractice tester (subject v1.4).
+"""42next - NetPractice tester (subject v1.5).
 
     python3 -B run.py --project DIR [--only files,values,readme,repo]
 
@@ -53,7 +53,7 @@ Q_VALUE = ('the training interface rejects it ("if a gateway is missing or '
 Q_CONCEPTS = ('"The Resources section must explicitly mention the networking '
               'concepts studied"')
 Q_INSTR = ('"The Instructions section must explain how to run the training '
-           'interface (e.g., open index.html), how to export configurations, '
+           'interface (e.g., using run.sh), how to export configurations, '
            'and submission requirements."')
 Q_SUBMIT = ('"Submission details must state that 10 exported configuration '
             'files (one per level) must be placed at the repository root."')
@@ -495,7 +495,7 @@ CONCEPTS = [
 ]
 
 INSTRUCTIONS = [
-    ("how to run the training interface (index.html, run.sh, "
+    ("how to run the training interface (run.sh, index.html, "
      "python3 -m http.server)",
      r"index\.html|run\.sh|http\.server|localhost|web\s*server|browser"),
     ("how to export configurations (Get my config)",
@@ -644,7 +644,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("NetPractice", args.project, subject="1.4")
+    core.header("NetPractice", args.project, subject="1.5")
     scan = Scan(args.project)
     if core.selected(args, "files"):
         group_files(rep, scan)

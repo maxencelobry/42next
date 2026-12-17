@@ -1049,7 +1049,7 @@ def with_arg(i, value):
 
 
 # (label, argv, strict, quote): strict = KO when accepted
-BAD_ARGS = [
+BAD_ARGS: list = [
     ("no argument", [], True, "args"),
     ("7 arguments (no scheduler)", BASE[:7], True, "args"),
     ("4 arguments", BASE[:4], True, "args"),
@@ -1136,7 +1136,7 @@ def group_args(ctx):
 # valgrind, ThreadSanitizer
 # --------------------------------------------------------------------------
 
-LEAK_CASES = [
+LEAK_CASES: list = [
     ("simulation to the end, fifo", a("3 1000 50 50 50 2 0 fifo")),
     ("simulation to the end, edf + cooldown", a("4 1000 50 50 50 2 10 edf")),
     ("burnout, 1 coder", a("1 200 100 100 100 2 0 fifo")),

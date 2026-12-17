@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""42next - Codexion tester (subject v1.0).
+"""42next - Codexion tester (subject v1.4).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
 
-The project is built with its Makefile in coders/ (the subject's "directory
-coders/"), inside a temporary copy. ./codexion then runs on many argument
+The project is built with its Makefile at the root (the subject: "Makefile
+at the root, *.c and *.h in the folder of your choice"), inside a temporary
+copy. ./codexion then runs on many argument
 lists and every line it prints is read back: the exact log format, the
 cycle take, take, compiling, debugging, refactoring of each coder, two
 neighbours never compiling at the same time (they share a dongle), the
@@ -39,7 +40,14 @@ Readings of the subject (any reasonable one is accepted):
   subject only says "Global variables"); any other global is a KO.
 - the FIFO / EDF arbitration order cannot be read from the log (the log
   does not say which dongle was taken): both schedulers are checked for
-  liveness and every rule above, not for the order of service.
+  liveness and every rule above, not for the order of service, nor for the
+  EDF tie-breaker the subject requires.
+- a Makefile in a subfolder only (v1.0 wanted everything in coders/) is a
+  KO, noted as "older subject"; the tests still run with it.
+- norminette checks every file of the repository ("All your files and
+  functions are included in the norm check").
+- README.md not in English: KO when the common words of another language
+  clearly outnumber the English ones (v1.0 allowed any language).
 - the priority queue (heap) is looked for in the sources: WARN when no
   trace of one is found (a name is not proof either way).
 - data races (ThreadSanitizer) and lock-order inversions are WARN: the
@@ -70,12 +78,13 @@ sys.path.insert(0, os.path.join(HERE, "..", "common"))
 import core  # noqa: E402
 
 GROUPS = [
-    ("files", "coders/ folder: Makefile, .c and .h files, no libft"),
-    ("norm", "Norminette"),
+    ("files", "Makefile at the root, .c and .h files, no libft"),
+    ("norm", "Norminette (every file)"),
     ("makefile", "Makefile rules, cc and flags (+ -pthread), relink"),
     ("functions", "External functions, global variables, threads, mutexes, "
                   "priority queue"),
-    ("readme", "README.md requirements (+ blocking cases, synchronization)"),
+    ("readme", "README.md requirements (+ blocking cases, synchronization, "
+               "English)"),
     ("repo", "Repository hygiene"),
     ("args", "Invalid arguments refused, edge values: no crash, no hang"),
     ("sim", "Feasible simulations (fifo, edf): log format, dongles, "
@@ -87,27 +96,31 @@ GROUPS = [
     ("races", "ThreadSanitizer: data races, lock order (WARN)"),
 ]
 
-# Sentences of the subject (v1.0) behind every KO.
+# Sentences of the subject (v1.4) behind every KO.
 Q = {
-    "files": "Files to Submit: Makefile, *.c, *.h in directory coders/",
+    "files": "Files to Submit: Makefile at the root, *.c and *.h in the "
+             "folder of your choice",
     "name": "Program Name: codexion",
     "libft": "Libft authorized: No",
-    "norm": "Your activity must be written in accordance with the Norm.",
+    "norm": "Your activity must be written in accordance with the Norm. "
+            "All your files and functions are included in the norm check",
     "pthread": "Your code must compile with -Wall -Wextra -Werror -pthread.",
     "functions": "External Functions: pthread_create, pthread_join, "
                  "pthread_mutex_init, pthread_mutex_lock, "
                  "pthread_mutex_unlock, pthread_mutex_destroy, "
                  "pthread_cond_init, pthread_cond_wait, "
-                 "pthread_cond_timedwait, pthread_cond_broadcast, "
-                 "pthread_cond_destroy, gettimeofday, usleep, write, malloc, "
-                 "free, printf, fprintf, strcmp, strlen, atoi, memset",
+                 "pthread_cond_timedwait, pthread_cond_signal, "
+                 "pthread_cond_broadcast, pthread_cond_destroy, "
+                 "gettimeofday, clock_gettime, usleep, write, malloc, free, "
+                 "printf, fprintf, strcmp, strlen, atoi, memset",
     "global": "Global variables are forbidden!",
     "thread": "Each coder must be represented by a thread (using "
               "pthread_create).",
     "mutex": "To prevent coders from duplicating dongles, you must protect "
              "each dongle's state with a mutex (pthread_mutex_t).",
     "heap": "You must implement a priority queue (heap) for FIFO/EDF "
-            "scheduling (C89 has no standard library for this).",
+            "scheduling (no standard library priority queue may be "
+            "used).",
     "logmutex": "Logging must be serialized so that two messages never "
                 "interleave on a single line (use a mutex to protect "
                 "output).",
@@ -121,6 +134,7 @@ Q = {
                    "explaining the specific threading primitives used in "
                    "your implementation (pthread_mutex_t, pthread_cond_t, "
                    "custom event implementation)",
+    "readme_en": "Your README must be written in English.",
     "args": "Reminder: All arguments are mandatory. Reject invalid inputs "
             "such as negative numbers, non-integers, or a scheduler other "
             "than fifo or edf.",
@@ -164,9 +178,9 @@ Q = {
     "stops": "The simulation stops either when a coder burns out or when "
              "every coder has compiled at least number_of_compiles_required "
              "times.",
-    "liveness": "The program must guarantee liveness: coders should not "
-                "starve under edf scheduling, provided the parameters are "
-                "feasible.",
+    "liveness": "The program must guarantee liveness: no coder should be "
+                "starved of dongles and burn out under edf scheduling, "
+                "provided the parameters are feasible.",
     "never": "Every coder needs to compile regularly and should never burn "
              "out.",
 }
@@ -175,8 +189,9 @@ NAME = "codexion"
 ALLOWED = {"pthread_create", "pthread_join", "pthread_mutex_init",
            "pthread_mutex_lock", "pthread_mutex_unlock",
            "pthread_mutex_destroy", "pthread_cond_init", "pthread_cond_wait",
-           "pthread_cond_timedwait", "pthread_cond_broadcast",
-           "pthread_cond_destroy", "gettimeofday", "usleep", "write",
+           "pthread_cond_timedwait", "pthread_cond_signal",
+           "pthread_cond_broadcast", "pthread_cond_destroy", "gettimeofday",
+           "clock_gettime", "usleep", "write",
            "malloc", "free", "printf", "fprintf", "strcmp", "strlen", "atoi",
            "memset"}
 # what the compiler may turn an allowed call into: printf("x\n") -> puts,
@@ -391,19 +406,31 @@ def run_program(cmd, cwd, timeout, env=None, threads=False):
 
 
 def find_code_dir(top, project):
-    """(folder of the sources relative to top, problem or None). top: a
-    copy of project."""
-    if os.path.isdir(os.path.join(top, "coders")):
-        return "coders", None
-    if os.path.basename(os.path.normpath(project)) == "coders":
-        return ".", None
-    try:
-        names = os.listdir(top)
-    except OSError:
-        names = []
-    if "Makefile" in names or any(n.endswith(".c") for n in names):
-        return ".", "the sources are at the root, not in coders/"
-    return None, "no coders/ folder"
+    """(folder of the Makefile relative to top, problem or None, the
+    coders/ folder of a v1.0 layout was given). top: a copy of project.
+    The subject wants the Makefile at the root; one in a subfolder is
+    still used to run the tests."""
+    if core.makefile_text(top) is not None:
+        real = os.path.abspath(project)
+        parent = os.path.dirname(real)
+        if os.path.basename(real) == "coders" and \
+                core.makefile_text(parent) is None and \
+                os.path.isfile(os.path.join(parent, "README.md")):
+            return ".", "the Makefile is in coders/, not at the root of " \
+                        "the repository", True
+        return ".", None, False
+    found = []
+    for root, dirs, files in os.walk(top):
+        depth = os.path.relpath(root, top).count(os.sep)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".")) \
+            if depth < 2 else []
+        if root != top and ("Makefile" in files or "makefile" in files):
+            found.append(os.path.relpath(root, top))
+    if not found:
+        return None, "no Makefile", False
+    rel = "coders" if "coders" in found else \
+        min(found, key=lambda f: (f.count(os.sep), f))
+    return rel, f"the Makefile is in {rel}/, not at the root", False
 
 
 class Ctx:
@@ -413,8 +440,8 @@ class Ctx:
         self.ws = ws            # built and run here
         self.src = src          # untouched copy: files, norm, readme
         self.project = args.project
-        self.code, self.code_problem = find_code_dir(src.dir, args.project)
-        self.inside_coders = self.code == "." and self.code_problem is None
+        self.code, self.code_problem, self.inside_coders = find_code_dir(
+            src.dir, args.project)
         self.lock = threading.Lock()
         self.cache = {}
         self.slots = Slots(cpu_count())
@@ -430,7 +457,8 @@ class Ctx:
         return os.path.join(self.code_dir(), NAME)
 
     def cmd(self, argv, prog="./codexion"):
-        where = "cd coders && " if self.code == "coders" else ""
+        where = f"cd {self.code} && " if self.code not in (None, ".") \
+            else ""
         return f"run: {where}{prog} {shlex.join(argv)}".rstrip()
 
     # ---------------------------------------------------------------- build
@@ -453,7 +481,7 @@ class Ctx:
         d = self.code_dir()
         if d is None or core.makefile_text(d) is None or \
                 not core.have("make"):
-            why = "no coders/ folder" if d is None else \
+            why = "no Makefile" if d is None else \
                 "no Makefile" if core.makefile_text(d) is None else \
                 "make not installed"
             return None, why
@@ -1302,37 +1330,20 @@ def group_files(ctx):
     if ctx.inside_coders:
         rep.info("the project folder is coders/ itself: README.md is looked "
                  "for in the folder above")
-    else:
-        ok = ctx.code == "coders"
-        ko(rep, "coders/ folder", ok, "files",
-           got=None if ok else ctx.code_problem)
-    if ctx.code is None:
-        return
-    d = os.path.join(top, ctx.code)
-    names = sorted(os.listdir(d))
-    ok = "Makefile" in names
+    names = sorted(os.listdir(top))
+    ok = "Makefile" in names and ctx.code_problem is None
     alt = [n for n in names if n.lower() == "makefile" and n != "Makefile"]
-    ko(rep, "Makefile" if ctx.code == "." else "coders/Makefile", ok,
-       "files", got=None if ok else (f"{alt[0]}" if alt else "missing"))
-    srcs, _ = core.c_sources(d)
-    heads = headers(d)
+    got = None if ok else ctx.code_problem or (alt[0] if alt else None)
+    ko(rep, "Makefile at the root of the repository", ok, "files", got=got)
+    if ctx.inside_coders or ctx.code == "coders":
+        rep.old_subject("Makefile and sources in coders/ (v1.4: the "
+                        "Makefile at the root, the sources in any folder)")
+    srcs, _ = core.c_sources(top)
+    heads = headers(top)
     ko(rep, f".c files ({len(srcs)}) and .h files ({len(heads)})",
        bool(srcs and heads), "files",
        got=None if srcs and heads else
        ("no .c file" if not srcs else "no .h file"))
-    others = []
-    # sources at the root: the other files of the repository are fine there
-    walk = os.walk(d) if ctx.code == "coders" or ctx.inside_coders else []
-    for root, dirs, files in walk:
-        dirs[:] = [x for x in dirs if not x.startswith(".")]
-        for f in files:
-            rel = os.path.relpath(os.path.join(root, f), d)
-            if not (f.endswith((".c", ".h")) or f == "Makefile"
-                    or f.startswith(".")):
-                others.append(rel)
-    if others:
-        warn(rep, f"files the subject does not list in coders/: "
-             f"{', '.join(sorted(others)[:6])}", quote="files")
     libft = []
     for root, dirs, files in os.walk(top):
         dirs[:] = [x for x in dirs if not x.startswith(".")]
@@ -1349,17 +1360,16 @@ def group_files(ctx):
 def group_norm(ctx):
     rep = ctx.rep
     rep.section("norm")
-    if ctx.code is None:
-        rep.skip("norminette", "no coders/ folder")
-        return
-    core.check_norm(rep, os.path.join(ctx.src.dir, ctx.code))
+    # "All your files and functions are included in the norm check"
+    core.check_norm(rep, ctx.src.dir)
 
 
 def group_makefile(ctx):
     rep = ctx.rep
     rep.section("makefile")
     if ctx.code is None:
-        rep.check("Makefile present", False, detail="no coders/ folder")
+        rep.check("Makefile present", False, detail="no Makefile in the "
+                  "project")
         return
     if not core.have("make"):
         rep.skip("makefile", "make not installed")
@@ -1487,6 +1497,12 @@ TOPICS = [("deadlock / Coffman", r"deadlock|coffman|interblocage|"
           ("cooldown", r"cooldown|cool.down|refroidissement"),
           ("burnout detection", r"burn.?out|monitor"),
           ("log serialization", r"log|print|output|serial")]
+EN_WORDS = {"the", "and", "is", "of", "to", "with", "this", "for", "are",
+            "it", "in", "you", "your"}
+OTHER_WORDS = {"le", "la", "les", "des", "est", "et", "une", "pour", "avec",
+               "dans", "du", "el", "los", "las", "del", "que", "con", "por",
+               "una", "para", "um", "uma", "não", "il", "di", "che", "der",
+               "die", "und", "ist"}
 
 
 def group_readme(ctx):
@@ -1518,6 +1534,16 @@ def group_readme(ctx):
         if not re.search(r"mutex", body, re.I):
             warn(rep, "\"Thread synchronization mechanisms\" does not "
                  "mention the mutexes", quote="readme_sync")
+    words = re.findall(r"[a-zà-ÿ]+", text.lower())
+    en = sum(w in EN_WORDS for w in words)
+    oth = sum(w in OTHER_WORDS for w in words)
+    english = not (oth > en and oth >= 20)
+    ko(rep, "README.md written in English", english, "readme_en",
+       got=None if english else
+       f"{oth} French / Spanish / ... words, {en} English ones")
+    if not english:
+        rep.old_subject("a README in another language (v1.0: English "
+                        "recommended, not mandatory)")
 
 
 def section_text(lines, heading):
@@ -1562,7 +1588,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("Codexion", args.project, subject="1.0",
+    core.header("Codexion", args.project, subject="1.4",
                 note="./codexion runs inside a temporary copy; every line "
                      "it prints is read back", verbose=args.verbose)
     rep = core.Report(verbose=args.verbose)

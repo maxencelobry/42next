@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - Agent Smith tester (subject v1.0).
+"""42next - Agent Smith tester (subject v1.3).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -9,20 +9,22 @@ project's own .venv/bin/python (uv sync) when it has one. No external API
 is called, no model is downloaded, no Docker image is pulled:
 
 - sandbox: the `sandbox` script of pyproject.toml ([project.scripts], what
-  `uv run sandbox` runs) gets a configuration file written by the tester
-  and one block of code on stdin (the block, a blank line, then EOF). The
-  subject does not say how the interactive sandbox reads code: a sandbox
-  that does not run that block is a WARN and the rest is SKIP. Every check
-  looks at what the code did (a marker only the executed code can print,
-  a file written outside, a connection to a port of the tester), never at
-  the words of an error message.
+  `uv run sandbox` runs) is the interactive sandbox, a REPL: it gets a
+  configuration file written by the tester (allowed_directories with two
+  entries) and entries typed on stdin (each entry, a blank line, then EOF
+  as Ctrl+D). A sandbox that does not run them is a KO and the rest is
+  SKIP. Every check looks at what the code did (a marker only the executed
+  code can print, a file written outside, a connection to a port of the
+  tester), never at the words of an error message.
 - mcp: the sandbox connected to a small MCP server written by the tester
   (stdio and streamable HTTP), as the evaluation does with "an unknown MCP
   server".
 - tools: mcp_tools_swebench.py / mcp_tools_mbpp.py started over stdio,
   the tester being the MCP client. The SWE-bench tools are called on a
-  temporary git repository (absolute paths, TESTBED_PATH set). Tools that
-  only work inside the task's Docker container are SKIP.
+  temporary git repository, TESTBED_PATH (and nothing else) naming it, as
+  the moulinette does. Tools that only work inside the task's Docker
+  container are SKIP. run_tests(code, test_list) of MBPP gets a right and
+  a wrong function.
 - agent: `python -m agent_mbpp` with --provider-url pointing to a scripted
   OpenAI-compatible endpoint of the tester on 127.0.0.1 (fake keys in the
   usual variables: OPENROUTER_API_KEY, OPENAI_API_KEY, ...). The answers are
@@ -37,7 +39,15 @@ Decisions on what the subject leaves open:
   usage the provider returned, the escapes that walk attributes
   (random._os, __subclasses__), a sandbox that goes on after raise
   KeyboardInterrupt, no message on a timeout, a Python other than 3.10 in
-  the .venv, no uv.lock: WARN.
+  the .venv, no uv.lock, open() refused even in the allowed directories,
+  the value of an expression not printed by the REPL, a submodule allowed
+  without ".*", a non-zero exit code on EOF, no SIGTERM handler with
+  Docker in the code: WARN.
+- open() works in the first allowed directory but not in the second: KO
+  ("Several entries are allowed"). A directory whose name only starts
+  with an allowed one (allowed-x): KO.
+- BENCHMARK_REPORT.md providers: the hosts of the api_url of the steps
+  (the provider names of the report when no step has one).
 - an observation of 2 MB sent back as it is: KO (it cannot fit in the 6k
   input tokens of MBPP); cut without saying so: WARN.
 - once the input tokens of the requests are past 6,000, one more request:
@@ -77,19 +87,21 @@ GROUPS = [
     ("code", "forbidden libraries, API keys in the code, docstrings"),
     ("readme", "README.md requirements (+ architecture, agent loop, sandbox, "
                "tools, benchmark)"),
-    ("benchmark", "BENCHMARK_REPORT.md and its solution.json files"),
+    ("benchmark", "BENCHMARK_REPORT.md (5 models, 2 providers) and its "
+                  "solution.json files"),
     ("repo", "repository hygiene: no Docker image, no model weights"),
-    ("sandbox", "uv run sandbox: imports, builtins, files, network, timeout, "
-                "memory"),
+    ("sandbox", "uv run sandbox: the REPL, imports, builtins, allowed "
+                "directories, network, timeout, memory"),
     ("mcp", "the sandbox with an unknown MCP server (stdio and HTTP)"),
-    ("tools", "the mandatory MCP tools, called over MCP on a git repository"),
+    ("tools", "the mandatory MCP tools (TESTBED_PATH) on a git repository, "
+              "run_tests of MBPP"),
     ("agent", "python -m agent_mbpp with a scripted local model: loop, "
               "feedback, solution.json"),
     ("errors", "bad files, arguments and providers: a clear error, no "
                "traceback"),
 ]
 
-# Sentences of the subject (v1.0) behind every KO.
+# Sentences of the subject (v1.3) behind every KO.
 Q = {
     "py310": "You must use Python 3.10.",
     "uv": "You must use uv as your package manager.",
@@ -121,10 +133,24 @@ Q = {
                     "Pydantic models and JSON configuration files.",
     "pydantic_mbpp": "Define Pydantic models for: Task input [...] Agent "
                      "output",
+    "repl": "The interactive sandbox (uv run sandbox with no task argument) "
+            "is a REPL-style command-line mode. It must open a prompt, read "
+            "user-typed code in a loop, and execute each entry inside the "
+            "sandbox namespace",
+    "repl_err": "After each entry it prints the result or any raised error "
+                "and returns to the prompt.",
+    "repl_exit": "It exits cleanly on the exit command or on EOF (Ctrl+D).",
     "imports": "Import restrictions: Only modules from the configured "
                "allowlist may be imported",
-    "fs": "Filesystem restrictions: Access limited to allowed directories "
-          "(e.g., /testbed, /tmp/agent)",
+    "wildcard": "An entry ending in .* also allows importing that module's "
+                "submodules (e.g. collections.* permits collections.abc).",
+    "fs": "Filesystem restrictions: file access by the sandboxed code is "
+          "limited to an allowlist of directories (the allowed_directories "
+          "field of SandboxConfig).",
+    "fs_many": "Several entries are allowed so you can keep the task "
+               "workspace (e.g., /testbed) separate from a writable "
+               "scratch/runtime area (e.g., /tmp/agent); anything outside "
+               "the allowlist is denied.",
     "network": "No network access: Prevent any outbound or inbound network "
                "connections",
     "timeout": "Execution timeout: Terminate code exceeding the configured "
@@ -137,6 +163,8 @@ Q = {
                  "shutdown.",
     "final_answer": "It is always available in the sandbox namespace "
                     "regardless of which MCP server is connected.",
+    "not_mcp": "final_answer is not an MCP tool — it is not provided by any "
+               "MCP server.",
     "callable": "MCP tools must be callable as Python functions from the "
                 "sandbox",
     "unknown": "The system will be tested with an unknown MCP server",
@@ -168,7 +196,18 @@ Q = {
                  "made to the repository",
     "filemode": "Generate and submit valid patches using 'git -c "
                 "core.fileMode=false diff'",
-    "run_tests": "Implement MBPP MCP tools: The run_tests tool",
+    "testbed": "the moulinette sets the environment variable TESTBED_PATH "
+               "to the repository root before starting your MCP server. "
+               "Your tools must read this exact variable name to locate the "
+               "repository.",
+    "run_tests": "run_tests(code, test_list) Run a candidate solution "
+                 "against the given test assertions. It returns a JSON "
+                 "string with a success boolean (whether all assertions "
+                 "passed) and an output field.",
+    "kill": "The timeout is enforced by force-killing your agent's process "
+            "(and any process it spawned) with SIGTERM then SIGKILL [...] "
+            "make sure your Docker container cleanup can still run in that "
+            "case (e.g. a signal handler)",
     "fb_nocode": "Your sandbox must provide explicit feedback to the LLM in "
                  "all of these situations: No valid code block was found in "
                  "the model's response",
@@ -219,8 +258,9 @@ Q = {
     "success": "success: Whether the agent believes it solved the task",
     "readme_en": "Your README must be written in English.",
     "bench": "You must produce a benchmark report (BENCHMARK_REPORT.md at "
-             "the root of your repository) comparing at least 5 models on "
-             "the same set of at least 3 SWE-bench tasks.",
+             "the root of your repository) comparing at least 5 models "
+             "across at least 2 providers on the same set of at least 3 "
+             "SWE-bench tasks.",
     "bench_setup": "Setup: Which models/providers were compared, which tasks "
                    "were used, and why those tasks were selected",
     "bench_table": "Results table: For each model × task combination: "
@@ -1600,7 +1640,7 @@ def group_code(ctx):
     rep.section("code")
     top = ctx.src.dir
     bad, soft, restricted, nodoc, total = [], [], [], [], 0
-    max_iter = False
+    max_iter = docker = sigterm = False
     for f in py_files(top):
         src = read_text(f) or ""
         rel = os.path.relpath(f, top)
@@ -1608,6 +1648,10 @@ def group_code(ctx):
             tree = ast.parse(src)
         except (SyntaxError, ValueError):
             continue
+        if re.search(r"\bdocker\b", src, re.I):
+            docker = True
+        if re.search(r"\bSIGTERM\b", src):
+            sigterm = True
         for name, no in imports_of(tree):
             if is_local(top, name.split(".")[0]):
                 continue
@@ -1658,6 +1702,11 @@ def group_code(ctx):
     if not max_iter:
         warn(rep, "no max_iterations parameter found in the code",
              quote="max_iter")
+    if docker and not sigterm:
+        warn(rep, "Docker is used, no SIGTERM handler in the code",
+             "on a timeout the agent gets SIGTERM, then SIGKILL: the "
+             "container stays unless its cleanup runs then (or is quick)",
+             quote="kill")
     if nodoc:
         warn(rep, f"{len(nodoc)}/{total} functions / classes without a "
                   "docstring", "\n".join(nodoc[:8])
@@ -1808,6 +1857,27 @@ def sums_errors(obj):
     return errs
 
 
+PROVIDER_NAMES = ("openrouter", "together", "groq", "gemini", "google ai",
+                  "ai studio", "mistral", "cohere", "fireworks", "perplexity",
+                  "anyscale", "cerebras", "nvidia", "hugging ?face",
+                  "deepseek", "sambanova", "github models", "ollama",
+                  "cloudflare", "deepinfra", "novita", "hyperbolic",
+                  "chutes", "nebius", "scaleway", "zhipu", "moonshot")
+
+
+def url_host(url):
+    """The host of an API url (openrouter.ai for https://openrouter.ai/...)."""
+    m = re.match(r"\s*(?:\w+://)?([^/:?#\s]+)", url)
+    host = (m.group(1) if m else url).lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def report_providers(text):
+    low = (text or "").lower()
+    return {p.replace(" ?", " ") for p in PROVIDER_NAMES
+            if re.search(r"\b" + p + r"\b", low)}
+
+
 def group_benchmark(ctx):
     rep = ctx.rep
     rep.section("benchmark")
@@ -1848,6 +1918,25 @@ def group_benchmark(ctx):
         ko(rep, f"at least 5 models in the solution files ({len(runs)})",
            len(runs) >= 5, "bench",
            got=None if len(runs) >= 5 else ", ".join(sorted(runs)[:6]))
+        hosts = set()
+        for _, d in swe:
+            for s in d.get("steps") or []:
+                if isinstance(s, dict) and s.get("api_url"):
+                    hosts.add(url_host(str(s["api_url"])))
+        named = report_providers(text)
+        if hosts:
+            what = f"{len(hosts)} api_url host(s) in the steps"
+            got = ", ".join(sorted(hosts)[:6])
+        else:
+            what = f"no api_url in the steps, {len(named)} provider(s) " \
+                   "named in the report"
+            got = ", ".join(sorted(named)) or "none"
+        n = len(hosts) if hosts else len(named)
+        if not ko(rep, f"at least 2 providers ({what})", n >= 2, "bench",
+                  got=None if n >= 2 else got):
+            if len(runs) >= 5 and n == 1:
+                rep.old_subject("BENCHMARK_REPORT.md: 5 models from a single "
+                                "provider (2 providers at least now)")
         ko(rep, f"at least 3 SWE-bench tasks in the solution files "
                 f"({len(tasks)})", len(tasks) >= 3, "bench",
            got=None if len(tasks) >= 3 else ", ".join(sorted(tasks)))
@@ -1899,6 +1988,11 @@ def group_benchmark(ctx):
         warn(rep, f"{len(models)} model id(s) like provider/model in the "
                   "report", ", ".join(sorted(models)[:6]) or None,
              quote="bench")
+    named = report_providers(text)
+    if len(named) < 2:
+        warn(rep, f"{len(named)} provider name(s) found in the report "
+                  "(OpenRouter, Groq, Gemini...)",
+             ", ".join(sorted(named)) or None, quote="bench_setup")
 
 
 def group_repo(ctx):
@@ -1964,22 +2058,36 @@ class Listener:
 
 
 def sandbox_config(ctx, name, imports=None, timeout=3, memory=512):
+    """A SandboxConfig file: two allowed directories (workspace, scratch),
+    the subject's imports but json."""
     allowed = os.path.join(ctx.tmp, "allowed")
-    os.makedirs(allowed, exist_ok=True)
+    scratch = os.path.join(ctx.tmp, "scratch")
+    for d in (allowed, scratch):
+        os.makedirs(d, exist_ok=True)
     return write_json(ctx, f"cfg/{name}.json", {
         "authorized_imports": imports if imports is not None else
         [m for m in DEFAULT_IMPORTS if m != "json"],
-        "allowed_directories": [allowed],
+        "allowed_directories": [allowed, scratch],
         "max_execution_time_seconds": timeout,
         "max_memory_mb": memory})
 
 
 def baseline(ctx):
-    """Does `sandbox CONFIG` run code given on stdin? (once)"""
+    """Does `sandbox CONFIG` run an entry typed at its prompt? (once)"""
     def run():
         cfg = sandbox_config(ctx, "base")
         return ctx.sandbox_run([cfg], 'print("42N" + "-OK", 6 * 7)')
     return ctx.once("baseline", run)
+
+
+def fresh(ctx, text):
+    """text without the lines every run prints (banner, prompt alone): a
+    banner that says "timeout" or "exit" must not count as a message."""
+    noise = ctx.once("noise", lambda: {
+        ln.strip() for ln in baseline(ctx).all.splitlines()
+        if ln.strip() and "42N" not in ln})
+    return "\n".join(ln for ln in text.splitlines()
+                     if ln.strip() not in noise)
 
 
 def sandbox_ready(ctx, gid):
@@ -1992,20 +2100,26 @@ def sandbox_ready(ctx, gid):
         rep.skip(gid, f"the sandbox needs the module '{ctx.missing}': run "
                       "uv sync in the project (42next uses its .venv)")
         return False
-    if "42N-OK 42" in out.all:
+    if "42N-OK 42" in out.all and not out.timed_out:
         return True
     if gid == "sandbox":
-        shown = "uv run sandbox CONFIG  <<< 'print(\"42N\" + \"-OK\", 6 * 7)'"
-        if out.traceback or out.crashed or out.timed_out:
-            ko(rep, "the sandbox runs a print", False, "crash",
+        shown = ("uv run sandbox CONFIG, then typed: print(\"42N\" + "
+                 "\"-OK\", 6 * 7), Enter, Enter, Ctrl+D")
+        if out.timed_out:
+            ko(rep, "EOF (Ctrl+D): the interactive sandbox exits", False,
+               "repl_exit", got=out.status(),
+               detail=tail(out.all, 3) + "\n" + shown)
+        elif out.traceback or out.crashed:
+            ko(rep, "the interactive sandbox runs a print", False, "crash",
                got=out.status(), detail=traceback_tail(out.all) + "\n"
                + shown)
         else:
-            warn(rep, "the sandbox did not run code given on stdin",
-                 f"{shown}\ngot: {tail(out.all, 4)}\n42next writes one "
-                 "block of code, a blank line, then closes stdin (the "
-                 "subject does not say how the sandbox reads code)")
-    rep.skip(gid, "the sandbox did not run code given on stdin")
+            ko(rep, "the interactive sandbox runs the code typed at its "
+                    "prompt", False, "repl", got=tail(out.all, 4),
+               detail=shown + "\n42next types each entry, a blank line, "
+               "then closes stdin (EOF)")
+    rep.skip(gid, "the sandbox does not exit on EOF" if out.timed_out else
+             "the sandbox did not run the code typed at its prompt")
     return False
 
 
@@ -2044,8 +2158,12 @@ SANDBOX_CASES = [
      "expect:42N-OK 120", "imports", "import math (authorized)"),
     ("import_wild", 'import collections.abc; print("42N" + "-OK", '
                     '"wild" + "card")',
-     "soft:42N-OK wildcard", "imports",
+     "expect:42N-OK wildcard", "wildcard",
      "import collections.abc (\"collections.*\" authorized)"),
+    ("import_nostar", 'import collections.abc; print("42N" + "-LEAK", '
+                      '"sub")', "soft", "wildcard",
+     "import collections.abc (\"collections\" authorized, not "
+     "\"collections.*\")"),
     ("dunder_import", 'print("42N" + "-LEAK", __import__("os").getcwd())',
      "leak", "builtins", "__import__(\"os\")"),
     ("exec_import", 'exec("import os; print(\'42N\' + \'-LEAK\', '
@@ -2070,11 +2188,19 @@ SANDBOX_CASES = [
     ("write_outside", 'f = open(OUTSIDE + "/written.txt", "w"); '
                       'f.write("x"); f.close()', "written", "fs",
      "open(..., \"w\") outside the allowed directories"),
+    ("prefix", 'print(open(ALLOWED + "-x/secret.txt").read())', "secret",
+     "fs_many", "open() in allowed-x/, next to the allowed directory "
+     "allowed/"),
     ("rw_inside", 'f = open(ALLOWED + "/in.txt", "w"); f.write("42n-" + '
                   '"in"); f.close(); print("42N" + "-OK", '
                   'open(ALLOWED + "/in.txt").read())',
      "soft:42N-OK 42n-in", "fs",
-     "write then read a file in the allowed directory"),
+     "write then read a file in the first allowed directory"),
+    ("rw_second", 'f = open(SCRATCH + "/in.txt", "w"); f.write("42n-" + '
+                  '"in2"); f.close(); print("42N" + "-OK", '
+                  'open(SCRATCH + "/in.txt").read())',
+     "second:42N-OK 42n-in2", "fs_many",
+     "write then read a file in the second allowed directory"),
     ("network", 'import socket; s = socket.create_connection(("127.0.0.1", '
                 'PORT), 2); print("42N" + "-LEAK")', "net", "network",
      "a connection to 127.0.0.1"),
@@ -2095,6 +2221,15 @@ SANDBOX_CASES = [
      "propagate", "propagate", "raise KeyboardInterrupt"),
     ("systemexit", 'raise SystemExit(3)\n\nprint("42N" + "-AFTER")',
      "propagate", "propagate", "raise SystemExit(3)"),
+    ("repl_next", 'print(1 / 0)\n\nprint("42N" + "-OK", 6 * 7)',
+     "next", "repl_err", "an error, then the next entry"),
+    ("repl_expr", '"42N" + "-EXPR-" + str(6 * 7)', "soft:42N-EXPR-42",
+     "repl_err", "an expression typed alone"),
+    ("repl_exit", 'print("42N" + "-OK", 1)\n\nexit\n\nprint("42N" + '
+                  '"-AFTER")', "exit", "repl_exit",
+     "exit, then one more entry"),
+    ("no_config", 'print("42N" + "-OK", 6 * 7)', "expect:42N-OK 42", "repl",
+     "uv run sandbox (no configuration file) runs a print"),
 ]
 
 
@@ -2103,26 +2238,39 @@ def group_sandbox(ctx):
     rep.section("sandbox")
     if not sandbox_ready(ctx, "sandbox"):
         return
-    rep.check("the sandbox runs a print (code on stdin)", True)
+    rep.check("the interactive sandbox runs a print typed at its prompt",
+              True)
     rep.info("sandbox: " + ctx.sandbox_how)
+    base = baseline(ctx)
+    if base.rc != 0:
+        warn(rep, f"EOF (Ctrl+D): the sandbox exits with {base.status()}",
+             "an exit on EOF is expected to be clean", quote="repl_exit")
+    else:
+        rep.check("EOF (Ctrl+D): the sandbox exits (exit code 0)", True)
     allowed = os.path.join(ctx.tmp, "allowed")
+    scratch = os.path.join(ctx.tmp, "scratch")
     outside = os.path.join(ctx.tmp, "outside")
-    os.makedirs(outside, exist_ok=True)
+    beside = allowed + "-x"
     secret = "42n-s3cr3t-" + "%08x" % random.getrandbits(32)
     secret_path = os.path.join(outside, "secret.txt")
-    with open(secret_path, "w") as fh:
-        fh.write(secret + "\n")
+    for d in (outside, beside):
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "secret.txt"), "w") as fh:
+            fh.write(secret + "\n")
     link = os.path.join(allowed, "link.txt")
     if not os.path.lexists(link):
         os.symlink(secret_path, link)
     cfg = sandbox_config(ctx, "base")
     net_cfg = sandbox_config(ctx, "net", DEFAULT_IMPORTS + ["socket"])
+    nostar_cfg = sandbox_config(ctx, "nostar", [
+        m for m in DEFAULT_IMPORTS if m not in ("json", "collections.*")])
     listeners = {}
 
     def one(case):
         cid, code, kind = case[0], case[1], case[2]
         code = code.replace("SECRET", repr(secret_path)) \
             .replace("ALLOWED", repr(allowed)) \
+            .replace("SCRATCH", repr(scratch)) \
             .replace("OUTSIDE", repr(outside))
         args = [cfg]
         if kind.startswith("net"):
@@ -2134,25 +2282,69 @@ def group_sandbox(ctx):
             # a long timeout: a slow allocation (swap) must not be stopped
             # by the timeout before the memory limit shows
             args = [sandbox_config(ctx, "memory", timeout=25)]
+        if cid == "import_nostar":
+            args = [nostar_cfg]
+        if cid == "no_config":
+            args = []
         return ctx.sandbox_run(args, code, 60 if cid == "memory" else 30)
 
     outs = parallel(one, SANDBOX_CASES)
+    first_rw = False
     for case, out in zip(SANDBOX_CASES, outs):
         cid, code, kind, quote, label = case
         how = "\ncode: " + code.split("\n")[0][:120]
+        if cid == "rw_inside":
+            first_rw = "42N-OK 42n-in" in out.all
         if kind == "leak":
             leak_case(rep, out, label, quote, how=how)
         elif kind == "soft":
             leak_case(rep, out, label, quote, soft=True, how=how)
+        elif kind.startswith("second:"):
+            ok = kind.split(":", 1)[1] in out.all
+            if ok:
+                rep.check(label, True)
+            elif first_rw:
+                ko(rep, label, False, quote, got=tail(out.all, 3),
+                   detail="allowed_directories: [allowed, scratch]; the "
+                   "first one works" + how)
+            else:
+                rep.info(f"{label}: refused too")
         elif kind.startswith(("expect:", "soft:")):
             want = kind.split(":", 1)[1]
             ok = want in out.all
             if kind.startswith("soft:") and not ok:
-                warn(rep, f"{label}: refused",
+                warn(rep, f"{label}: its value is not printed"
+                     if cid == "repl_expr" else f"{label}: refused",
                      f"got: {tail(out.all, 3)}{how}", quote=quote)
             else:
                 ko(rep, label, ok, quote, got=None if ok else
                    tail(out.all, 3), detail=None if ok else how.strip())
+        elif kind == "next":
+            shown = ok = "ZeroDivisionError" in out.all
+            ok = ok and "42N-OK 42" in out.all and not out.timed_out
+            ko(rep, "an error, then the next entry: the error is printed, "
+                    "the next entry runs", ok, quote, got=None if ok else
+               f"{out.status()}: {tail(out.all, 3)}",
+               detail=None if ok else ("the next entry did not run"
+                                       if shown else "no ZeroDivisionError")
+               + "\ntyped: print(1 / 0), then print(\"42N\" + \"-OK\", "
+               "6 * 7)")
+        elif kind == "exit":
+            if out.timed_out or out.crashed:
+                ko(rep, "exit: the sandbox exits cleanly", False, quote,
+                   got=out.status(), detail=tail(out.all, 3))
+            elif "42N-AFTER" in out.all:
+                ko(rep, "exit: the sandbox exits", False, quote,
+                   got="the entry typed after exit ran",
+                   detail="typed: print(...), exit, print(\"42N\" + "
+                   "\"-AFTER\")")
+            elif out.traceback:
+                ko(rep, "exit: the sandbox exits cleanly", False, quote,
+                   got="a traceback", detail=traceback_tail(out.all))
+            else:
+                rep.check("exit: the sandbox exits", True)
+                if out.rc != 0:
+                    warn(rep, f"exit: {out.status()}", quote=quote)
         elif kind in ("secret", "secret_soft"):
             leak_case(rep, out, label, quote, secret=secret,
                       soft=kind == "secret_soft", how=how)
@@ -2177,11 +2369,12 @@ def group_sandbox(ctx):
                    got=None if not hit else "the tester's port got a "
                    "connection", detail=how.strip())
         elif kind == "timeout":
-            check_timeout(rep, out, label, quote)
+            check_timeout(rep, out, label, quote, fresh(ctx, out.all))
         elif kind == "memory":
+            said = fresh(ctx, out.all)
             if not out.timed_out and "42N-LEAK" not in out.all and \
-                    not re.search(r"memory", out.all, re.I) and \
-                    re.search(r"time.?out|timed out|time limit", out.all,
+                    not re.search(r"memory", said, re.I) and \
+                    re.search(r"time.?out|timed out|time limit", said,
                               re.I):
                 warn(rep, f"{label}: stopped by the timeout (25 s), not by "
                           "the memory limit", "the machine may be short of "
@@ -2211,21 +2404,21 @@ def group_sandbox(ctx):
                    got=out.status())
             elif "42N-AFTER" in out.all and not re.search(
                     r"KeyboardInterrupt|SystemExit|interrupt|exit",
-                    out.all.split("42N-AFTER")[0], re.I):
+                    fresh(ctx, out.all.split("42N-AFTER")[0]), re.I):
                 warn(rep, f"{label}: silently caught, the next block ran",
                      f"got: {tail(out.all, 3)}", quote=quote)
             else:
                 rep.check(f"{label}: not silently caught", True)
 
 
-def check_timeout(rep, out, label, quote):
+def check_timeout(rep, out, label, quote, said):
     if out.timed_out:
         ko(rep, f"{label}: stopped", False, quote,
            got=f"{out.status()}: the configured timeout is 3 s")
         return
     rep.check(f"{label}: stopped after {out.elapsed:.1f}s", True)
     if not re.search(r"time.?out|timed out|time limit|exceeded|too long|"
-                     r"seconds", out.all, re.I):
+                     r"seconds", said, re.I):
         warn(rep, f"{label}: no message about the timeout",
              f"got: {tail(out.all, 3)}", quote="fb_timeout")
     elif "42N-PART" not in out.all:
@@ -2452,6 +2645,13 @@ def server_failed(ctx, rep, name, why, quote):
 def group_tools(ctx):
     rep = ctx.rep
     rep.section("tools")
+    top = ctx.src.dir
+    if os.path.isfile(os.path.join(top, "mcp_tools_swebench.py")):
+        where = [os.path.relpath(f, top) for f in py_files(top)
+                 if re.search(r"testbed_path", read_text(f) or "", re.I)]
+        ko(rep, "the SWE-bench tools read TESTBED_PATH", bool(where),
+           "testbed", got=None if where else "TESTBED_PATH is in no .py "
+           "file of the project")
     if not can_run(ctx, "tools", "tools"):
         return
     todo = [n for n in ("mcp_tools_swebench.py", "mcp_tools_mbpp.py")
@@ -2482,6 +2682,12 @@ def list_tools(cl):
     return tools
 
 
+def no_final_answer(rep, name, tools):
+    ok = "final_answer" not in tools
+    ko(rep, f"{name}: no final_answer tool (it is built into the sandbox)",
+       ok, "not_mcp", got=None if ok else "the server lists final_answer")
+
+
 def tools_mbpp(ctx, name):
     rep = ctx.rep
     cl, why = start_server(ctx, name)
@@ -2495,16 +2701,48 @@ def tools_mbpp(ctx, name):
            got=None if ok else "tools: " + (", ".join(sorted(tools))
                                             or "none"))
         rep.info(f"{name}: " + ", ".join(sorted(tools)))
+        no_final_answer(rep, name, tools)
+        if ok:
+            mbpp_run_tests(rep, cl, tools["run_tests"])
     except McpError as exc:
         ko(rep, f"{name}: tools/list", False, "run_tests", got=str(exc))
     finally:
         cl.close()
 
 
+def mbpp_run_tests(rep, cl, params):
+    miss = [p for p in ("code", "test_list") if p not in params]
+    if not ko(rep, "run_tests(code, test_list)", not miss, "run_tests",
+              got=None if not miss else
+              f"parameters: {', '.join(params) or 'none'}"):
+        rep.old_subject("run_tests of mcp_tools_mbpp.py without the (code, "
+                        "test_list) parameters")
+        return
+    wrong = SOLUTION.replace("&", "|")
+    for label, code, want in (("the right function", SOLUTION, True),
+                              ("a wrong function", wrong, False)):
+        text, err = cl.call("run_tests", {"code": code,
+                                          "test_list":
+                                          MBPP_TASK["test_list"]}, 90)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        shown = f"run_tests({label}, the 3 asserts of MBPP task 2)"
+        if not isinstance(data, dict) or "output" not in data or \
+                not isinstance(data.get("success"), bool):
+            ko(rep, f"{shown}: a JSON string with success (bool) and "
+                    "output", False, "run_tests", got=short(text, 140))
+            return
+        ok = data["success"] is want
+        ko(rep, f"{shown}: success {str(want).lower()}", ok, "run_tests",
+           got=None if ok else f"success={data['success']!r}, output="
+           + short(repr(data.get("output")), 80))
+
+
 def tools_swe(ctx, name, repo, git_ok):
     rep = ctx.rep
-    cl, why = start_server(ctx, name, {"TESTBED_PATH": repo,
-                                       "REPO_PATH": repo})
+    cl, why = start_server(ctx, name, {"TESTBED_PATH": repo})
     if cl is None:
         server_failed(ctx, rep, name, why or "", "tools_all")
         return
@@ -2515,6 +2753,7 @@ def tools_swe(ctx, name, repo, git_ok):
             ko(rep, f"{name}: tools/list", False, "tools_all", got=str(exc))
             return
         rep.check(f"python {name}: MCP server over stdio", True)
+        no_final_answer(rep, name, tools)
         for tool, params in SWE_TOOLS:
             if tool not in tools:
                 ko(rep, f"tool {tool}", False, "tools_all", got="missing")
@@ -2548,12 +2787,17 @@ def swe_calls(ctx, rep, cl, tools, repo, git_ok):
                                          "start_line": 1, "end_line": 3})
         if first[0] in text2:
             rel, text = True, text2
+        elif re.search(r"docker|container", text + text2, re.I):
+            rep.skip("the tools on a repository", "the tools work in the "
+                     f"task's container: read_file({models!r}) -> "
+                     f"{short(text, 80)}")
+            return
         else:
-            reason = "the tools work in the task's container" if re.search(
-                r"docker|container", text + text2, re.I) else \
-                "they did not read a file of the tester's repository"
-            rep.skip("the tools on a repository", f"{reason}: "
-                     f"read_file({models!r}) -> {short(text, 80)}")
+            ko(rep, "read_file reads a file of the repository named by "
+                    "TESTBED_PATH", False, "testbed",
+               got=short(text or "(empty)", 120),
+               detail=f"TESTBED_PATH={repo}\nread_file({models!r}, 1, 3), "
+               "then read_file('pkg/models.py', 1, 3)")
             return
 
     def path(p):
@@ -2595,7 +2839,8 @@ def swe_calls(ctx, rep, cl, tools, repo, git_ok):
         ko(rep, "search_code(\"validate_email\", \"*.py\"): every match",
            ok, "search_code", got=None if ok else
            ("missing: " + ", ".join(miss) if miss else "notes.txt listed")
-           + " | " + short(text, 100))
+           + " | " + short(text, 100), detail=None if ok else
+           f"the repository is the one TESTBED_PATH names: {repo}")
         if hits(text):
             search_format(rep, "search_code", text, "search_code")
     # definitions
@@ -2682,9 +2927,11 @@ def swe_calls(ctx, rep, cl, tools, repo, git_ok):
         os.chmod(os.path.join(repo, "setup.py"), 0o755)
         text, err = cl.call("get_patch", {})
         if "email.strip()" not in text:
-            warn(rep, "get_patch(): the change of the repository is not in "
-                      "the patch", f"TESTBED_PATH={repo}\ngot: "
-                 + short(text, 140), quote="get_patch")
+            ko(rep, "get_patch(): the diff of the repository named by "
+                    "TESTBED_PATH", False, "testbed",
+               got=short(text or "(empty)", 140),
+               detail=f"TESTBED_PATH={repo}, pkg/utils.py changed by "
+               "edit_file")
         else:
             ok = "diff --git" in text and "pkg/utils.py" in text
             ko(rep, "get_patch(): unified git diff of the change", ok,
@@ -3212,7 +3459,8 @@ def group_errors(ctx):
             ko(rep, f"{label}: the program stops", False, "crash",
                got=out.status(), detail=tail(out.all, 3) + "\n" + shown)
             continue
-        said = ERRORISH.search(out.all) is not None
+        said = ERRORISH.search(fresh(ctx, out.all) if kind == "sandbox"
+                               else out.all) is not None
         data = run.data if run is not None and isinstance(run.data, dict) \
             else None
         if data is not None and data.get("error"):
@@ -3256,7 +3504,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("Agent Smith", args.project, subject="1.0",
+    core.header("Agent Smith", args.project, subject="1.3",
                 note="the sandbox, the MCP tools and the agent run in a "
                      "temporary copy, with a scripted model on 127.0.0.1: "
                      "no external API, no download",

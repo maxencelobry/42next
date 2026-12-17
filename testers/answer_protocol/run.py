@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
-"""42next - The Answer Protocol tester (subject v1.2).
+"""42next - The Answer Protocol tester (subject v1.4).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
 
-The project is built in a temporary copy (the `all` / `build` / `compile`
-rule, else the default rule, else `install` when it only compiles). The
+The building tool may be any one that matches the language (v1.4): a
+Makefile first, else Cargo, Go modules, build.zig or CMake. With a Makefile
+the project is built in a temporary copy (the `all` / `build` / `compile`
+rule, else the default rule, else `install` when it only compiles), and the
 server command comes from `make -n run-server`: the port is set through the
 Makefile variables named *PORT* (or the port number of the command line, or
 the PORT environment variable). The port the server really listens on is
 read from /proc. A server whose port cannot be changed runs one at a time.
+With another tool: cargo build / go build ./... / zig build / cmake, and
+the targets are the Cargo aliases (cargo run-server), the build.zig steps
+or the CMake custom targets; the tool's own commands stand for install,
+lint and clean (cargo fetch / clippy / clean...). The subject does not say
+how a target is named with these tools: a missing name is a WARN, and the
+tester runs the server and the client it finds in the sources (cargo run
+--bin NAME, go run ./DIR) when there is no target.
 
 Every server is started on 127.0.0.1 with a port the system gives, and the
 tester talks to it with its own client. Nothing outside localhost is
@@ -74,11 +83,12 @@ except ImportError:     # Windows
     HAVE_PTY = False
 
 GROUPS = [
-    ("files", "Makefile, world data (YAML / JSON), sources in C, C++, "
-              "Rust, Go or Zig, no Python"),
-    ("makefile", "Makefile rules: install, run-server, run-client, "
-                 "run-client-gui, lint, clean; the build"),
-    ("lint", "make lint passes"),
+    ("files", "a building tool of the language, world data (YAML / JSON), "
+              "sources in C, C++, Rust, Go or Zig, no Python"),
+    ("makefile", "building tool targets (Makefile, Cargo, Go, Zig, CMake): "
+                 "install, run-server, run-client, run-client-gui, lint, "
+                 "clean; the build"),
+    ("lint", "the lint target passes"),
     ("readme", "README.md requirements (+ the 9 sections of this subject, "
                "2 or 3 logins)"),
     ("repo", "repository hygiene, a commit from each member"),
@@ -105,17 +115,21 @@ GROUPS = [
             "buttons"),
 ]
 
-# Sentences of the subject (v1.2) behind every KO.
+# Sentences of the subject (v1.4) behind every KO.
 Q = {
     "python": "Python is strictly forbidden for this activity. Only C, C++, "
               "Rust, Go, or Zig are allowed.",
     "language": "Language: C, C++, Rust, Go, or Zig only.",
     "world_data": "Static world data (YAML or JSON) for rooms, items, and "
                   "NPCs.",
-    "makefile": "A Makefile with at least: install, run-server, run-client, "
-                "run-client-gui, lint, clean.",
-    "build": "A building tool (such as Makefile) with rules to compile, "
-             "run, lint, and clean.",
+    "makefile": "A building tool (e.g., Makefile for C++, Cargo for Rust, Go "
+                "modules, etc.) with at least: install, run-server, "
+                "run-client, run-client-gui, lint, clean.",
+    "build": "A building tool appropriate for your chosen language (e.g., "
+             "Makefile for C++, Cargo for Rust, Go modules, etc.) with "
+             "targets/commands to install dependencies, compile, run, lint, "
+             "and clean.",
+    "match": "The specific build system must match your chosen language.",
     "lint": "Code must follow your language's standard linting practices "
             "and include appropriate type annotations where supported.",
     "team": "Team size: Exactly 2 learners or 3.",
@@ -158,7 +172,7 @@ Q = {
               "counter-attacks",
     "status": "STATUS command shows current player health and combat "
               "status",
-    "respawn": "Players with 0 HP should respawn at a safe location with "
+    "respawn": "Players with 0 HP must respawn at a safe location with "
                "reduced health",
     "combat_bc": "Combat results must be logged and broadcast to relevant "
                  "players",
@@ -240,6 +254,10 @@ NET_TOOLS = re.compile(r"(^|[\s;&|(])(sudo|apt|apt-get|aptitude|dnf|yum|"
                        r"rustup|snap)(\s|$)|git\s+(clone|pull|fetch|"
                        r"submodule)|go\s+(get|install|mod\s+download)|"
                        r"cargo\s+(install|fetch|update)|zig\s+fetch")
+# a build that needed a download (42next builds offline)
+OFFLINE = re.compile(r"offline mode|--offline|failed to download|"
+                     r"GOPROXY=off|module lookup disabled|"
+                     r"Could not resolve host|unable to access 'http")
 COMPILERS = re.compile(r"(^|/)(cc|gcc|g\+\+|c\+\+|clang|clang\+\+|cargo|go|"
                        r"zig|rustc|cmake|ninja)$")
 LINTERS = re.compile(r"\b(cppcheck|clang-tidy|clang-format|cpplint|"
@@ -1054,29 +1072,33 @@ class Launch:
             "\n", " ; ")
 
 
-def find_launch(ws_dir, rule, hosts=False):
-    """Launch for `make rule`, or Launch(None, None, why=...)."""
-    text = core.makefile_text(ws_dir) or ""
+def find_launch(ws_dir, rule, hosts=False, tool=None):
+    """Launch for `make rule` (or the target of another building tool),
+    or Launch(None, None, why=...)."""
+    tool = tool or Tool("make", text=core.makefile_text(ws_dir) or "")
+    text = tool.text or ""
     pvars = port_vars(text)
     assigns = [f"{v}={SENTINEL}" for v in pvars]
     if hosts:
         assigns += [f"{v}=127.0.0.1" for v in host_vars(text)]
-    rc, lines, raw = dry_lines(ws_dir, rule, assigns)
+    how = f"make -n {rule}" if tool.kind == "make" else tool.shown(rule)
+    rc, lines, raw = tool.lines(ws_dir, rule, assigns)
     if rc != 0:
-        return Launch(None, None, why=f"make -n {rule} failed: "
-                      + tail(raw, 2).replace("\n", " ; "))
+        return Launch(None, None, why=f"{how} failed: "
+                      + tail(raw, 2).replace("\n", " ; ")
+                      if tool.kind == "make" else raw)
     if not lines:
-        return Launch(None, None, why=f"make -n {rule} runs no command")
-    tool = missing_tool(lines, ws_dir)
-    if tool:
-        return Launch(None, None, why=f"{tool} is not installed (make -n "
-                      f"{rule}: {short(' ; '.join(lines), 120)})")
+        return Launch(None, None, why=f"{how} runs no command")
+    missing = missing_tool(lines, ws_dir)
+    if missing:
+        return Launch(None, None, why=f"{missing} is not installed ({how}: "
+                      f"{short(' ; '.join(lines), 120)})")
     if any(NET_TOOLS.search(ln) for ln in lines):
-        return Launch(None, None, why=f"make {rule} downloads or installs "
-                      "packages, 42next does not run it")
+        return Launch(None, None, why=f"{tool.shown(rule)} downloads or "
+                      "installs packages, 42next does not run it")
     script = to_script(lines)
-    slow = any(re.search(r"\b(cargo|go\s+run|go\s+build|zig\s+build)\b",
-                         ln) for ln in lines)
+    slow = any(re.search(r"\b(cargo|go\s+run|go\s+build|zig\s+build|"
+                         r"cmake)\b", ln) for ln in lines)
     timeout = 240.0 if slow else 10.0
     if SENTINEL in script:
         return Launch(script.replace(SENTINEL, PORT_MARK), "port",
@@ -1125,6 +1147,241 @@ def build_rule(ws_dir, text):
         if pre:
             return " ".join(pre), []
     return None, "; ".join(reasons) or "no all / build / compile rule"
+
+
+# --------------------------------------------------------------------------
+# the building tool: a Makefile, else the one of the language (Cargo, Go
+# modules, build.zig, CMake)
+# --------------------------------------------------------------------------
+
+TARGETS = ("install", "run-server", "run-client", "run-client-gui", "lint",
+           "clean")
+TOOL_NAMES = {"make": "Makefile", "cargo": "Cargo", "go": "Go modules",
+              "zig": "build.zig", "cmake": "CMake"}
+TOOL_HOW = {"cargo": "an alias of .cargo/config.toml gives `cargo "
+                     "run-server`",
+            "zig": "a step of build.zig gives `zig build run-server`",
+            "cmake": "add_custom_target gives `cmake --build build --target "
+                     "run-server`",
+            "go": "Go modules have no targets"}
+CMAKE_CONF = "cmake -S . -B build"
+
+
+class Tool:
+    """The building tool at the root of the project. For the tools other
+    than make, cmds maps a target to its shell command: the targets the
+    group wrote (Cargo aliases, build.zig steps, CMake custom targets) and
+    the tool's own commands (in `own`); guess holds the run-* commands
+    found in the sources when the group wrote none (cargo run --bin ...)."""
+
+    def __init__(self, kind, text=None, cmds=None, own=(), build=None,
+                 where=""):
+        self.kind = kind        # make, cargo, go, zig, cmake (the program)
+        self.text = text        # the Makefile (make)
+        self.cmds = dict(cmds or {})
+        self.own = set(own)
+        self.guess = {}
+        self.build = build      # the command that compiles (not make)
+        self.where = where or TOOL_NAMES[kind]
+
+    def name(self):
+        return TOOL_NAMES[self.kind]
+
+    def targets(self):
+        if self.kind == "make":
+            return core.makefile_targets(self.text or "")
+        return set(self.cmds)
+
+    def shown(self, target):
+        """How the target is called: make run-server, cargo run-server..."""
+        if self.kind == "make":
+            return f"make {target}"
+        if target in self.cmds and target not in self.own:
+            return {"cargo": f"cargo {target}",
+                    "zig": f"zig build {target}",
+                    "cmake": f"cmake --build build --target {target}"}.get(
+                        self.kind, self.cmds[target])
+        cmd = self.cmds.get(target) or self.guess.get(target)
+        return cmd.split("\n")[-1] if cmd else f"{self.kind} {target}"
+
+    def lines(self, ws_dir, target, assigns=()):
+        """(rc, command lines, raw output), as dry_lines for make."""
+        if self.kind == "make":
+            return dry_lines(ws_dir, target, assigns)
+        cmd = self.cmds.get(target) or self.guess.get(target)
+        if cmd is None:
+            return 2, [], f"no {target} in {self.where}"
+        return 0, cmd.split("\n"), cmd
+
+    def argv(self, target):
+        """The command that runs the target for real."""
+        if self.kind == "make":
+            return ["make", target]
+        return ["sh", "-c", self.cmds[target].replace("\n", " && ")]
+
+
+def find_tool(top):
+    """The building tool of the project root, or None. A Makefile comes
+    first (it may drive cargo or go itself)."""
+    text = core.makefile_text(top)
+    if text is not None:
+        return Tool("make", text=text)
+    for name, fn in (("Cargo.toml", cargo_tool), ("go.mod", go_tool),
+                     ("build.zig", zig_tool), ("CMakeLists.txt",
+                                               cmake_tool)):
+        if os.path.isfile(os.path.join(top, name)):
+            return fn(top)
+    return None
+
+
+def toml_tables(text):
+    """{table: {key: raw value}} of a TOML file (one-line values; a
+    dotted key a.b at the top goes to table a)."""
+    out = {}
+    table = ""
+    lines = text.splitlines()
+    while lines:
+        s = lines.pop(0).strip()
+        if re.match(r"^[\w.\"'-]+\s*=\s*\[[^\]]*$", s):
+            while lines and "]" not in s:      # an array on several lines
+                s += " " + lines.pop(0).strip()
+        m = re.match(r"^\[\[?\s*([^\]]+?)\s*\]\]?", s)
+        if m:
+            table = m.group(1).strip("\"'")
+            continue
+        m = re.match(r"^(\"[^\"]+\"|'[^']+'|[\w.-]+)\s*=\s*(.*)$", s)
+        if not m:
+            continue
+        key, value = m.group(1).strip("\"'"), m.group(2)
+        where = table
+        if not table and "." in key:
+            where, key = key.split(".", 1)
+        out.setdefault(where, {}).setdefault(key, value)
+    return out
+
+
+def toml_words(value):
+    """A TOML string (split on blanks, as cargo does) or array of
+    strings."""
+    words = [a or b for a, b in re.findall(r"\"((?:[^\"\\]|\\.)*)\"|"
+                                           r"'([^']*)'", value)]
+    if value.lstrip().startswith("["):
+        return words
+    return words[0].split() if words else []
+
+
+def role_of(name):
+    """run-server, run-client-gui or run-client for a binary / folder
+    name, else None."""
+    low = name.lower()
+    if "gui" in low:
+        return "run-client-gui"
+    if "server" in low or re.search(r"(^|[/_-])srv($|[/_-])", low):
+        return "run-server"
+    if "client" in low or re.search(r"(^|[/_-])cli($|[/_-])", low):
+        return "run-client"
+    return None
+
+
+def cargo_tool(top):
+    """Cargo: the aliases of .cargo/config.toml (cargo run-server), cargo
+    fetch / clippy / clean for install, lint and clean, and cargo run
+    --bin NAME for a run-* the aliases do not give."""
+    where, aliases = ".cargo/config.toml", {}
+    for name in ("config.toml", "config"):
+        text = read_text(os.path.join(top, ".cargo", name))
+        if text is not None:
+            where = ".cargo/" + name
+            aliases = toml_tables(text).get("alias", {})
+            break
+    cmds = {"install": "cargo fetch", "lint": "cargo clippy",
+            "clean": "cargo clean"}
+    own = set(cmds)
+    for t, value in aliases.items():
+        words = toml_words(value)
+        # cargo's own commands win over an alias of the same name
+        if words and t not in ("install", "clean", "build", "run"):
+            cmds[t] = "cargo " + " ".join(shlex.quote(w) for w in words)
+            own.discard(t)
+    tool = Tool("cargo", cmds=cmds, own=own, build="cargo build",
+                where=where)
+    bins, roots = [], [top]
+    tables = toml_tables(read_text(os.path.join(top, "Cargo.toml")) or "")
+    for m in toml_words(tables.get("workspace", {}).get("members", "[]")):
+        if "*" not in m:
+            roots.append(os.path.join(top, m))
+    for root in roots:
+        text = read_text(os.path.join(root, "Cargo.toml")) or ""
+        pkg = toml_words(toml_tables(text).get("package", {}).get(
+            "name", "\"\""))
+        if pkg and os.path.isfile(os.path.join(root, "src", "main.rs")):
+            bins.append(pkg[0])
+        bins += [m.group(1) for m in re.finditer(
+            r"^\s*\[\[bin\]\][^\[]*?^\s*name\s*=\s*\"([^\"]+)\"", text,
+            re.M | re.S)]
+        bindir = os.path.join(root, "src", "bin")
+        if os.path.isdir(bindir):
+            for f in sorted(os.listdir(bindir)):
+                if f.endswith(".rs"):
+                    bins.append(f[:-3])
+                elif os.path.isfile(os.path.join(bindir, f, "main.rs")):
+                    bins.append(f)
+    for b in bins:
+        role = role_of(b)
+        if role and role not in cmds and role not in tool.guess:
+            tool.guess[role] = f"cargo run --bin {shlex.quote(b)} --"
+    return tool
+
+
+def go_tool(top):
+    """Go modules: no targets. go mod download / go vet / go clean for
+    install, lint and clean, and go run ./DIR for the main packages whose
+    folder names the server or a client."""
+    tool = Tool("go", cmds={"install": "go mod download",
+                            "lint": "go vet ./...", "clean": "go clean"},
+                own=("install", "lint", "clean"), build="go build ./...",
+                where="go.mod")
+    for f in walk_files(top):
+        if not f.endswith(".go") or f.endswith("_test.go"):
+            continue
+        d = rel(os.path.dirname(f), top)
+        role = role_of(d)
+        if role and role not in tool.guess and re.search(
+                r"^package\s+main\b", read_text(f, 1 << 16) or "", re.M):
+            tool.guess[role] = "go run ./" + d
+    return tool
+
+
+def zig_tool(top):
+    """build.zig: its steps (zig build run-server), the install step every
+    build.zig has, zig fmt --check for lint."""
+    text = read_text(os.path.join(top, "build.zig")) or ""
+    steps = re.findall(r"\.step\(\s*\"([\w.-]+)\"", text)
+    cmds = {"install": "zig build install", "lint": "zig fmt --check ."}
+    own = set(cmds)
+    for s in steps:
+        cmds[s] = f"zig build {s}"
+        own.discard(s)
+    return Tool("zig", cmds=cmds, own=own, build="zig build")
+
+
+def cmake_tool(top):
+    """CMake: its custom targets (cmake --build build --target run-server),
+    clean, and install when the file installs something."""
+    text = read_text(os.path.join(top, "CMakeLists.txt")) or ""
+    names = re.findall(r"add_custom_target\s*\(\s*([\w.-]+)", text, re.I)
+    cmds, own = {"clean": ""}, {"clean"}
+    if re.search(r"^\s*install\s*\(", text, re.M | re.I):
+        cmds["install"] = ""
+        own.add("install")
+    for n in names:
+        cmds[n] = ""
+        own.discard(n)
+    for t in cmds:
+        cmds[t] = f"{CMAKE_CONF}\ncmake --build build --target {t}"
+    return Tool("cmake", cmds=cmds, own=own,
+                build=f"{CMAKE_CONF} && cmake --build build",
+                where="CMakeLists.txt")
 
 
 # --------------------------------------------------------------------------
@@ -1638,8 +1895,8 @@ class Walker:
 
 class Prep:
     def __init__(self):
-        self.has_make = False
-        self.rule = None        # build rule
+        self.tool = None        # the building tool (Tool)
+        self.rule = None        # build rule (the build command: not make)
         self.build_ok = None    # True / False / None (not run)
         self.build_why = None
         self.build_out = ""
@@ -1691,20 +1948,23 @@ def do_prepare(ctx):
         if data is not None:
             for k, v in name_index(data).items():
                 p.names.setdefault(k, v)
-    text = core.makefile_text(ws.dir)
-    if text is None or not core.have("make"):
-        p.server_why = "no Makefile" if text is None else \
-            "make is not installed"
+    tool = find_tool(ws.dir)
+    if tool is None or not core.have(tool.kind):
+        p.server_why = "no building tool" if tool is None else \
+            f"{tool.kind} is not installed"
         return p
-    p.has_make = True
+    p.tool = tool
+    if tool.kind != "make":
+        return prepare_other(ctx, p, tool)
+    text = tool.text
     rule, lines = build_rule(ws.dir, text)
     if rule is None:
         p.build_why = lines
     else:
         p.rule = rule
-        tool = missing_tool(lines, ws.dir) if lines else None
-        if tool:
-            p.build_why = f"{tool} is not installed (make {rule})"
+        missing = missing_tool(lines, ws.dir) if lines else None
+        if missing:
+            p.build_why = f"{missing} is not installed (make {rule})"
         else:
             env = dict(child_env(), **MAKE_ENV)
             jobs = f"-j{max(2, os.cpu_count() or 2)}"
@@ -1724,13 +1984,36 @@ def do_prepare(ctx):
     if p.build_ok is False:
         p.server_why = f"make {p.rule} failed"
         return p
-    launch = find_launch(ws.dir, "run-server")
+    return launch_server(ctx, p)
+
+
+def launch_server(ctx, p):
+    launch = find_launch(ctx.ws.dir, "run-server", tool=p.tool)
     if launch.script is None:
         p.server_why = launch.why
         return p
     p.launch = launch
     probe_server(ctx, p)
     return p
+
+
+def prepare_other(ctx, p, tool):
+    """The build and the server of a project with no Makefile."""
+    p.rule = tool.build
+    res = core.run(["sh", "-c", tool.build], cwd=ctx.ws.dir, timeout=600,
+                   env=child_env())
+    p.build_out = core.output(res)
+    p.build_ok = res.rc == 0
+    if res.timed_out:
+        p.build_why = tool.build + " still running after 600s"
+    if p.build_ok is False:
+        p.server_why = f"{tool.build} failed"
+        return p
+    if "run-server" not in tool.cmds and "run-server" not in tool.guess:
+        p.server_why = f"no run-server in {tool.where} (and no server " \
+            "program found to run)"
+        return p
+    return launch_server(ctx, p)
 
 
 def probe_server(ctx, p):
@@ -1957,10 +2240,11 @@ def group_files(ctx):
     rep = ctx.rep
     rep.section("files")
     top = ctx.src.dir
-    names = sorted(os.listdir(top))
-    ok = "Makefile" in names or "makefile" in names
-    ko(rep, "Makefile at the root", ok, "makefile",
-       got=None if ok else "missing")
+    tool = find_tool(top)
+    ko(rep, "a building tool at the root" + (f": {tool.name()}" if tool
+                                             else ""), tool is not None,
+       "build", got=None if tool else "no Makefile, Cargo.toml, go.mod, "
+       "build.zig nor CMakeLists.txt")
     files = walk_files(top)
     langs, others, py = {}, {}, []
     for f in files:
@@ -1980,6 +2264,12 @@ def group_files(ctx):
     if langs:
         rep.info("sources: " + ", ".join(f"{n} {k}" for k, n in
                                          sorted(langs.items())))
+    need = {"cargo": ("Rust",), "go": ("Go",), "zig": ("Zig",),
+            "cmake": ("C", "C++")}.get(tool.kind if tool else "")
+    if need and langs:
+        ok = any(lang in langs for lang in need)
+        ko(rep, f"{tool.name()} matches the language of the sources", ok,
+           "match", got=None if ok else "no " + " / ".join(need) + " file")
     if others:
         warn(rep, "other languages: " + ", ".join(
             f"{n} {k}" for k, n in sorted(others.items())),
@@ -2003,28 +2293,46 @@ def group_files(ctx):
 def group_makefile(ctx):
     rep = ctx.rep
     rep.section("makefile")
-    if not core.have("make"):
-        rep.skip("makefile", "make not installed")
+    tool = find_tool(ctx.ws.dir)
+    if not ko(rep, "a building tool", tool is not None, "build",
+              got=None if tool else "no Makefile, Cargo.toml, go.mod, "
+              "build.zig nor CMakeLists.txt"):
         return
-    text = core.makefile_text(ctx.ws.dir)
-    if not ko(rep, "Makefile present", text is not None, "makefile"):
+    if tool.kind != "make":
+        other_targets(ctx, tool)
+    if not core.have(tool.kind):
+        rep.skip(tool.name(), f"{tool.kind} not installed")
         return
-    targets = core.makefile_targets(text)
-    rules = ("install", "run-server", "run-client", "run-client-gui",
-             "lint", "clean")
-    miss = [r for r in rules if r not in targets]
-    ko(rep, "rules: " + ", ".join(rules), not miss, "makefile",
-       got=None if not miss else "missing: " + ", ".join(miss))
+    if tool.kind == "make":
+        make_targets(ctx, tool)
     p = ctx.prepare()
     if p.rule is None:
         ko(rep, "a rule that compiles (all / build / compile / install)",
            False, "build", got=p.build_why)
     elif p.build_ok is None:
-        rep.skip(f"make {p.rule}", p.build_why or "not run")
+        rep.skip(tool_run(tool, p.rule), p.build_why or "not run")
+    elif not p.build_ok and OFFLINE.search(p.build_out):
+        rep.skip(tool_run(tool, p.rule), "the build downloads packages "
+                 "(42next runs it offline)")
     else:
-        ko(rep, f"make {p.rule} builds the project", p.build_ok, "build",
-           got=None if p.build_ok else "failed",
+        ko(rep, f"{tool_run(tool, p.rule)} builds the project", p.build_ok,
+           "build", got=None if p.build_ok else "failed",
            detail=None if p.build_ok else core.short_errors(p.build_out))
+    if "clean" in tool.targets() and p.build_ok:
+        check_clean(ctx, tool)
+
+
+def tool_run(tool, rule):
+    """How the build is shown: make all, cargo build..."""
+    return f"make {rule}" if tool.kind == "make" else rule
+
+
+def make_targets(ctx, tool):
+    rep = ctx.rep
+    targets = tool.targets()
+    miss = [r for r in TARGETS if r not in targets]
+    ko(rep, "rules: " + ", ".join(TARGETS), not miss, "makefile",
+       got=None if not miss else "missing: " + ", ".join(miss))
     for rule in ("run-server", "run-client", "run-client-gui"):
         if rule not in targets:
             continue
@@ -2040,38 +2348,66 @@ def group_makefile(ctx):
         if rc == 0 and rep.verbose:
             rep.info("install: " + short(" ; ".join(lines) or "nothing",
                                          140))
-    if "clean" in targets and p.build_ok:
-        check_clean(ctx)
 
 
-def check_clean(ctx):
+def other_targets(ctx, tool):
+    """Cargo, Go modules, build.zig, CMake: the targets the group wrote,
+    the tool's own commands; a missing name is a WARN (the subject does
+    not say how a target is named with these tools)."""
     rep = ctx.rep
+    rep.info(f"building tool: {tool.name()} (no Makefile)")
+    mine = [t for t in TARGETS if t in tool.cmds and t not in tool.own]
+    own = [t for t in TARGETS if t in tool.own]
+    miss = [t for t in TARGETS if t not in tool.cmds]
+    if mine:
+        rep.check(f"{tool.where}: " + ", ".join(mine), True)
+    if own:
+        cmds = [(t, tool.cmds[t].split("\n")[-1]) for t in own]
+        rep.info(f"{tool.kind}'s own commands: " + ", ".join(
+            f"{t} = {c}" for t, c in cmds))
+    if miss:
+        guessed = [f"{t} = {tool.guess[t]}" for t in miss if t in tool.guess]
+        warn(rep, f"{tool.name()}: no " + ", ".join(miss),
+             TOOL_HOW[tool.kind] + "; the subject does not say how a target "
+             f"is named with {tool.name()}: up to the evaluator"
+             + ("\n42next runs: " + ", ".join(guessed) if guessed else ""),
+             quote="makefile")
+
+
+def check_clean(ctx, tool):
+    rep = ctx.rep
+    name = tool.shown("clean")
+    # CMake keeps the absolute path of its build: it builds again in place
+    again = tool.kind == "cmake"
     with core.Workspace(ctx.project, prefix="42next-tap-clean-",
                         source=ctx.src) as before, \
             core.Workspace(ctx.project, prefix="42next-tap-clean2-",
-                           source=ctx.ws) as built:
+                           source=ctx.src if again else ctx.ws) as built:
+        if again:
+            core.run(["sh", "-c", tool.build], cwd=built.dir, timeout=600,
+                     env=child_env())
         old = set(rel(f, before.dir) for f in walk_all(before.dir))
         made = [f for f in (rel(x, built.dir) for x in walk_all(built.dir))
                 if f not in old]
-        res = core.run(["make", "clean"], cwd=built.dir, timeout=120,
-                       env=MAKE_ENV)
+        res = core.run(tool.argv("clean"), cwd=built.dir, timeout=120,
+                       env=dict(child_env(), **MAKE_ENV))
         left = [f for f in made if os.path.exists(os.path.join(built.dir,
                                                                f))]
         if res.rc != 0:
-            ko(rep, "make clean", False, "build", got="failed",
+            ko(rep, name, False, "build", got="failed",
                detail=core.short_errors(core.output(res)))
             return
         objs = [f for f in left if f.endswith((".o", ".obj", ".d"))]
         if not made:
-            rep.check("make clean", True)
+            rep.check(name, True)
         elif len(left) == len(made):
-            ko(rep, "make clean removes what the build made", False, "build",
+            ko(rep, f"{name} removes what the build made", False, "build",
                got="nothing removed: " + ", ".join(left[:6]))
         elif objs:
-            ko(rep, "make clean removes the object files", False, "build",
+            ko(rep, f"{name} removes the object files", False, "build",
                got="still there: " + ", ".join(objs[:6]))
         else:
-            rep.check(f"make clean removes {len(made) - len(left)}/"
+            rep.check(f"{name} removes {len(made) - len(left)}/"
                       f"{len(made)} built files", True)
 
 
@@ -2086,43 +2422,59 @@ def walk_all(top):
 def group_lint(ctx):
     rep = ctx.rep
     rep.section("lint")
-    if not core.have("make"):
-        rep.skip("make lint", "make not installed")
+    tool = find_tool(ctx.src.dir)
+    if tool is None:
+        rep.skip("lint", "no building tool (see files)")
         return
-    text = core.makefile_text(ctx.src.dir)
-    if text is None:
-        rep.skip("make lint", "no Makefile (see files)")
+    name = tool.shown("lint")
+    if not core.have(tool.kind):
+        rep.skip(name, f"{tool.kind} not installed")
         return
-    if "lint" not in core.makefile_targets(text):
-        ko(rep, "make lint", False, "makefile", got="no lint rule")
+    if "lint" not in tool.targets():
+        if tool.kind == "make":
+            ko(rep, "make lint", False, "makefile", got="no lint rule")
+        else:
+            rep.skip("lint", f"no lint in {tool.where} (see makefile)")
         return
-    rc, lines, raw = dry_lines(ctx.src.dir, "lint")
+    own = "lint" in tool.own
+    rc, lines, raw = tool.lines(ctx.src.dir, "lint")
     if rc != 0:
         ko(rep, "make -n lint", False, "lint",
            got=tail(raw, 2).replace("\n", " ; "))
         return
     joined = " ; ".join(lines)
-    if not LINTERS.search(joined):
-        warn(rep, "make lint runs no known linter",
-             "make -n lint: " + short(joined or "nothing", 160),
-             quote="lint")
+    if not LINTERS.search(joined) and not own:
+        warn(rep, f"{name} runs no known linter",
+             f"{name}: " + short(joined or "nothing", 160), quote="lint")
         if not lines:
             return
-    tool = missing_tool(lines, ctx.src.dir)
-    if tool:
-        rep.skip("make lint", f"{tool} is not installed")
+    missing = missing_tool(lines, ctx.src.dir)
+    if missing:
+        rep.skip(name, f"{missing} is not installed")
         return
     if any(NET_TOOLS.search(ln) for ln in lines):
-        rep.skip("make lint", "it downloads or installs packages")
+        rep.skip(name, "it downloads or installs packages")
         return
     with core.Workspace(ctx.project, prefix="42next-tap-lint-",
                         source=ctx.src) as ws:
         with ctx.slots:
-            res = core.run(["make", "lint"], cwd=ws.dir, timeout=600,
+            res = core.run(tool.argv("lint"), cwd=ws.dir, timeout=600,
                            env=dict(child_env(), **MAKE_ENV))
     out = core.output(res)
     ok = res.rc == 0
-    ko(rep, "make lint passes", ok, "lint",
+    if not ok and re.search(r"no such (sub)?command|is not installed",
+                            out, re.I):
+        rep.skip(name, short(tail(out, 1), 100))
+        return
+    if not ok and OFFLINE.search(out):
+        rep.skip(name, "it downloads packages (42next runs it offline)")
+        return
+    if own and not ok:
+        # the group wrote no lint target: the linter is 42next's choice
+        warn(rep, f"{name} fails (no lint target: 42next ran the "
+             "standard linter)", core.short_errors(out, 12), quote="lint")
+        return
+    ko(rep, f"{name} passes", ok, "lint",
        got=None if ok else ("timeout" if res.timed_out else "failed"),
        detail=None if ok else core.short_errors(out, 12))
     if ok:
@@ -2176,8 +2528,8 @@ def group_commands(ctx):
     p = ctx.prepare()
     if p.start_failed:
         ctx.rep.section("commands")
-        ko(ctx.rep, "the server starts (make run-server)", False, "every",
-           got=p.start_failed, detail=p.probe_status)
+        ko(ctx.rep, f"the server starts ({p.tool.shown('run-server')})",
+           False, "every", got=p.start_failed, detail=p.probe_status)
         return
     server_group(ctx, "commands", "every", body_commands)
 
@@ -3428,26 +3780,26 @@ def group_client(ctx):
     rep = ctx.rep
     rep.section("client")
     p = ctx.prepare()
-    if not p.has_make:
-        rep.skip("client", p.server_why or "no Makefile")
+    if p.tool is None:
+        rep.skip("client", p.server_why or "no building tool")
         return
     if p.build_ok is False:
-        rep.skip("client", f"make {p.rule} failed")
+        rep.skip("client", f"{tool_run(p.tool, p.rule)} failed")
         return
-    launch = find_launch(ctx.ws.dir, "run-client", hosts=True)
+    launch = find_launch(ctx.ws.dir, "run-client", hosts=True, tool=p.tool)
     if launch.script is None:
         rep.skip("client", "no client to run: " + (launch.why or "?"))
         return
     if launch.mode == "probe":
         fixed = p.launch.fixed if p.launch else None
         if fixed is None:
-            text = core.makefile_text(ctx.ws.dir) or ""
+            text = p.tool.text or ""
             vals = [make_vars(text)[v] for v in port_vars(text)]
             fixed = next((int(v) for v in vals if v.isdigit() and
                           1024 <= int(v) <= 65535), None)
         if fixed is None:
-            rep.skip("client", "make -n run-client shows no port and the "
-                     "server's port is unknown")
+            rep.skip("client", f"{p.tool.shown('run-client')} shows no "
+                     "port and the server's port is unknown")
             return
         launch.fixed = fixed
     words = re.findall(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])",
@@ -3681,8 +4033,12 @@ def group_gui(ctx):
                  quote="gui_buttons")
         else:
             rep.check("GUI sources name every action (LOOK ... QUIT)", True)
+    tool = find_tool(top)
+    known = tool and ("run-client-gui" in tool.targets() or
+                      "run-client-gui" in tool.guess)
     rep.skip("the GUI client is not run", "it needs a display: check it "
-             "with make run-client-gui")
+             "with " + (tool.shown("run-client-gui") if known else "the "
+                        "group's command"))
 
 
 # --------------------------------------------------------------------------
@@ -3705,7 +4061,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("The Answer Protocol", args.project, subject="1.2",
+    core.header("The Answer Protocol", args.project, subject="1.4",
                 note="built and run in a temporary copy; the server is "
                      "started on 127.0.0.1 with ports of the system",
                 verbose=args.verbose)

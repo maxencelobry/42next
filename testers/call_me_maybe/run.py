@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - call me maybe tester (subject v1.1).
+"""42next - call me maybe tester (subject v1.2).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -62,6 +62,13 @@ Decisions on what the subject leaves open:
   When it could not steer the program at all, the comparison is skipped.
 - Accuracy under 90% and more than 5 minutes with the real model are a
   WARN ("should achieve").
+- A "number" argument may be written as an integer or a float (v1.2: "values
+  satisfying either an integer or a float").
+- The llm_sdk API of v1.2: get_path_to_vocab_file(), and
+  get_logits_from_input_ids(List[int]) -> List[float]. A program that still
+  calls get_path_to_vocabulary_json() (v1.1), or an llm_sdk/ copied from the
+  v1.1 package (that name and not the new one), is a KO listed under "older
+  subject".
 """
 
 import ast
@@ -87,7 +94,7 @@ GROUPS = [
               "Makefile, .gitignore, dependencies"),
     ("makefile", "Makefile rules: install, run, debug, clean, lint (flags)"),
     ("lint", "flake8, mypy with the subject's flags, docstrings, pydantic "
-             "classes, forbidden packages, llm_sdk private names"),
+             "classes, forbidden packages, llm_sdk private or v1.1 names"),
     ("readme", "README.md requirements (+ algorithm, design, performance, "
                "challenges, testing, examples)"),
     ("repo", "repository hygiene, no output/ directory"),
@@ -104,7 +111,7 @@ GROUPS = [
               "accuracy, speed"),
 ]
 
-# Sentences of the subject (v1.1) behind every KO.
+# Sentences of the subject (v1.2) behind every KO.
 Q = {
     "crash": "Your program must never crash unexpectedly and must always "
              "provide clear error messages to the user.",
@@ -133,7 +140,7 @@ Q = {
     "valid_json": "The file must be valid JSON (no trailing commas, no "
                   "comments)",
     "schema": "Keys and types must match the schema in "
-              "function_definitions.json exactly",
+              "functions_definition.json exactly",
     "no_extra": "No extra keys or prose are allowed anywhere in the output",
     "required": "All required arguments must be present",
     "arg_types": "Argument types must match the function definition "
@@ -162,6 +169,9 @@ Q = {
                  "transformers, outlines, etc.",
     "private": "It is forbidden to use any private methods or attributes "
                "from the llm_sdk package.",
+    "sdk_vocab": "get_path_to_vocab_file() -> str Returns the path to the "
+                 "vocabulary file containing the correspondence between "
+                 "token IDs and tokens.",
     "uv": "You should create a virtual environment and install the packages "
           "numpy and pydantic using uv.",
     "uv_sync": "The reviewer, as well as the moulinette, will just run uv "
@@ -1411,6 +1421,11 @@ def group_files(ctx):
         if not found:
             warn(rep, "llm_sdk/ has no class Small_LLM_Model",
                  "the subject's package provides it", quote="repo_sdk")
+        elif old_sdk(ctx.sdk_files):
+            ko(rep, "llm_sdk/ is the current package (get_path_to_vocab_file)",
+               False, "sdk_vocab", got="get_path_to_vocabulary_json(): the "
+               "package of an older subject")
+            rep.old_subject(OLD_SDK)
     elif ctx.sdk_dir:
         rep.info("llm_sdk found at "
                  + os.path.relpath(ctx.sdk_dir, ctx.ws.dir))
@@ -1623,6 +1638,36 @@ def class_kinds(files, top):
     return bad, soft, len(classes)
 
 
+OLD_SDK_NAMES = ("get_path_to_vocabulary_json",)
+OLD_SDK = ("the llm_sdk of v1.1: get_path_to_vocabulary_json() (v1.2: "
+           "get_path_to_vocab_file(), get_logits_from_input_ids(List[int]) "
+           "-> List[float], encode() -> Tensor)")
+
+
+def old_sdk(files):
+    """llm_sdk/ is the v1.1 package: get_path_to_vocabulary_json and no
+    get_path_to_vocab_file."""
+    text = "\n".join(read_text(f) or "" for f in files)
+    return bool(re.search(r"def\s+get_path_to_vocabulary_json\b", text)) \
+        and not re.search(r"def\s+get_path_to_vocab_file\b", text)
+
+
+def attr_uses(files, top, names):
+    """file:line .name of every attribute in names (calls of methods)."""
+    out = []
+    for f in files:
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                tree = ast.parse(fh.read())
+        except (SyntaxError, ValueError, OSError):
+            continue
+        rel = os.path.relpath(f, top)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in names:
+                out.append(f"{rel}:{node.lineno} .{node.attr}")
+    return out
+
+
 def sdk_private_names(files):
     names = set()
     for f in files:
@@ -1756,6 +1801,13 @@ def static_checks(ctx):
     uses = private_uses(files, top, names) if names else []
     ko(rep, "no private method / attribute of llm_sdk", not uses,
        "private", got=None if not uses else cap(uses))
+    # the llm_sdk methods of v1.1
+    olds = attr_uses(files, top, OLD_SDK_NAMES)
+    if olds:
+        ko(rep, "no llm_sdk method of an older subject "
+           "(get_path_to_vocabulary_json)", False, "sdk_vocab",
+           got=cap(olds))
+        rep.old_subject(OLD_SDK)
     # docstrings
     missing, count = [], 0
     for f in files:
@@ -2377,7 +2429,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("call me maybe", args.project, subject="1.1",
+    core.header("call me maybe", args.project, subject="1.2",
                 note="python -m src runs in temporary copies, offline, on a "
                      "test model standing in for Qwen (fake torch / "
                      "transformers under the project's llm_sdk)",

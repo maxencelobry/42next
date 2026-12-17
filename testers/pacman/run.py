@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - Pacman tester (subject v1.1).
+"""42next - Pacman tester (subject v1.5).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -24,6 +24,15 @@ a name is typed there, and the files written afterwards must contain it
 Another library runs under xvfb-run
 when it exists, else the runtime groups are skipped. The real display is
 never used.
+
+"A graphical library is considered similar to MLX if each function you use
+has an equivalent in the MLX library": the subject does not list the MLX
+functions, and what counts as an equivalent is up to the evaluator, so the
+tester only gives a WARN, for the uses that have no MLX counterpart at all
+(MLX: a window, images, pixels, image files, one text function, key / mouse
+/ loop hooks): sound, joystick, camera, MIDI, clipboard, OpenGL / 3D,
+widget toolkits and dialog boxes. Shapes, fonts and image transforms are
+not flagged: they can be drawn by hand on an MLX image.
 --quick: shorter runs, fewer random games, no search of the faulty key.
 """
 
@@ -56,7 +65,7 @@ GROUPS = [
                  "venv)"),
     ("lint", "flake8 . and mypy . with the subject's flags"),
     ("source", "classes, docstrings, A-Maze-ing package, context managers, "
-               "game features"),
+               "game features, MLX-like library"),
     ("readme", "README.md requirements"),
     ("usage", "command line: one argument, missing / unreadable / broken "
               "file"),
@@ -76,7 +85,7 @@ MYPY_FLAGS = ["--warn-return-any", "--warn-unused-ignores",
               "--check-untyped-defs"]
 REQUIRED_RULES = ["install", "run", "debug", "clean", "lint"]
 
-# Sentences of the subject (v1.1) behind every KO / WARN.
+# Sentences of the subject (v1.5) behind every KO / WARN.
 Q = {
     "usage": '"$> python3 pac-man.py config.json"',
     "one_arg": '"It must take exactly one argument: a configuration file."',
@@ -129,8 +138,12 @@ Q = {
                   'PEP 257"',
     "context": '"Prefer context managers for resources like files or '
                'connections to ensure automatic cleanup."',
-    "oop": '"you will create a complete and playable Pac-Man game like in '
+    "oop": '"you will create a complete and playable Pac-Man game in '
            'Python, using object-oriented programming"',
+    "mlx": '"A graphical library is considered similar to MLX if each '
+           'function you use has an equivalent in the MLX library. If a '
+           'function you rely on has no MLX equivalent, it is not '
+           'allowed."',
     "gitignore": '"Include a .gitignore file to exclude Python artifacts."',
     "packaging": '"Your Git repository must contain the full source and the '
                  'packaging script/spec at the root."',
@@ -1882,9 +1895,11 @@ def group_readme(rep: core.Report, proj: Project, env: Env) -> None:
                       detail=None if ok else "subject: " + Q["readme_pm"])
     fr = len(FR_WORDS.findall(text))
     en = len(EN_WORDS.findall(text))
-    if fr > 20 and fr > en:
-        rep.warn(f"the README looks French ({fr} French words, {en} "
-                 "English)", "subject: " + Q["english"])
+    french = fr > 20 and fr > en
+    rep.check("README written in English", not french,
+              got=f"{fr} French words, {en} English ones" if french
+              else None, detail="subject: " + Q["english"] if french
+              else None)
     if not PLATFORM.search(text):
         rep.warn("no link to the game on a gaming platform (itch.io, "
                  "Steam, ...)", "subject: " + Q["deploy"]
@@ -2283,6 +2298,83 @@ FEATURES = [
 ]
 
 
+# What a graphical library can do and MLX cannot at all (MLX: a window,
+# images, pixels, image files, one text function, key / mouse / loop
+# hooks). Matched on the full dotted names the sources use.
+NO_MLX: List[Tuple[str, str]] = [
+    (r"pygame\.mixer\.(?!(pre_)?init$|quit$|get_init$)\w+", "sound"),
+    (r"(pyglet\.media|kivy\.core\.audio)(\.\w+)*", "sound"),
+    (r"arcade\.(Sound|load_sound|play_sound|stop_sound)", "sound"),
+    (r"(pyray|raylib)\.(init_audio_device|load_sound|play_sound|"
+     r"load_music_stream|play_music_stream)", "sound"),
+    (r"pygame\.(joystick|_sdl2\.controller)\.\w+|pyglet\.input(\.\w+)*",
+     "joystick / gamepad"),
+    (r"pygame\.(camera|midi)\.\w+", "camera / MIDI"),
+    (r"pygame\.scrap\.\w+", "clipboard"),
+    (r"pygame\.(locals\.)?OPENGL(BLIT)?|pyglet\.gl(\.\w+)*|"
+     r"(moderngl|OpenGL|ursina|panda3d)(\.\w+)*|"
+     r"(pyray|raylib)\.(begin_mode_3d|draw_cube\w*|draw_sphere\w*|"
+     r"draw_model\w*|load_model)", "OpenGL / 3D"),
+    (r"(pygame_gui|pygame_menu|thorpy)(\.\w+)*|kivy\.uix(\.\w+)*|"
+     r"pyglet\.gui(\.\w+)*|arcade\.gui(\.\w+)*|(pyray|raylib)\.gui_\w+|"
+     r"tkinter\.(ttk|messagebox|filedialog|simpledialog)(\.\w+)*",
+     "widgets / dialog boxes"),
+]
+
+
+def dotted(node: ast.AST, names: Dict[str, str]) -> Optional[str]:
+    """pg.mixer.Sound -> pygame.mixer.Sound (names: the imported names)."""
+    attrs: List[str] = []
+    while isinstance(node, ast.Attribute):
+        attrs.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name) or node.id not in names:
+        return None
+    return ".".join([names[node.id]] + attrs[::-1])
+
+
+def no_mlx_uses(srcs: Sequence[Source]) -> Dict[str, List[str]]:
+    """{what MLX cannot do: ["name (file:line)", ...]} in the sources."""
+    found: Dict[str, List[str]] = {}
+    seen: Set[Tuple[str, str]] = set()
+
+    def note(full: str, rel: str, line: int) -> None:
+        for rx, what in NO_MLX:
+            if re.fullmatch(rx, full):
+                if (what, full) in seen or any(
+                        w == what and full.startswith(f + ".")
+                        for w, f in seen):
+                    return
+                seen.add((what, full))
+                found.setdefault(what, []).append(f"{full} ({rel}:{line})")
+                return
+
+    for s in srcs:
+        if s.tree is None:
+            continue
+        names: Dict[str, str] = {}
+        for node in ast.walk(s.tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    names[a.asname or a.name.split(".")[0]] = \
+                        a.name if a.asname else a.name.split(".")[0]
+                    note(a.name, s.rel, node.lineno)
+            elif isinstance(node, ast.ImportFrom) and node.module \
+                    and not node.level:
+                note(node.module, s.rel, node.lineno)
+                for a in node.names:
+                    if a.name != "*":
+                        full = node.module + "." + a.name
+                        names[a.asname or a.name] = full
+                        note(full, s.rel, node.lineno)
+        for node in ast.walk(s.tree):
+            if isinstance(node, (ast.Attribute, ast.Name)):
+                used = dotted(node, names)
+                if used:
+                    note(used, s.rel, getattr(node, "lineno", 0))
+    return found
+
+
 def _parents(tree: ast.AST) -> Dict[ast.AST, ast.AST]:
     par = {}
     for node in ast.walk(tree):
@@ -2365,6 +2457,9 @@ def group_source(rep: core.Report, proj: Project, env: Env) -> None:
             rep.warn("no arrow key / WASD constant (pygame.K_UP, "
                      "pygame.K_w, ...) in the code",
                      "subject: " + Q["controls"])
+    for what, uses in no_mlx_uses(srcs).items():
+        rep.warn(f"{what}: no MLX equivalent ({cap(uses, 3)})",
+                 "subject: " + Q["mlx"])
 
 
 def check_maze_source(rep: core.Report, proj: Project, env: Env) -> None:
@@ -3302,7 +3397,7 @@ def main() -> int:
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("Pacman", args.project, subject="1.1",
+    core.header("Pacman", args.project, subject="1.5",
                 note="runtime checks: headless, in a temporary copy and "
                      "venv", verbose=args.verbose)
     # one local copy, read by the checks and copied again when needed

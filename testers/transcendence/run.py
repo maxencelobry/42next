@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - ft_transcendence tester (subject v1.2).
+"""42next - ft_transcendence tester (subject v1.3).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -47,8 +47,11 @@ reading is accepted, or it is a WARN):
 - Live: every port published by the compose file is tried on 127.0.0.1
   only. KO for a port serving plain HTTP (a redirect to https:// is fine),
   a TLS server without TLS 1.2 / 1.3 (Chrome refuses older ones), a main
-  page or one of its files answering an error (the browser console shows
-  it), http:// files on the page (mixed content). No security header is
+  page answering an error. The console rule is about the JavaScript code
+  (v1.3: "No warnings or errors about the Javascript code"): a script of
+  the page that answers an error or comes over http:// (blocked as mixed
+  content) is a KO; another file (image, CSS, font...) in that case is a
+  WARN, and a missing /favicon.ico only a note. No security header is
   checked: the subject asks for none.
 
 Internal override, for the tests of this tester only:
@@ -90,7 +93,7 @@ GROUPS = [
     ("live", "running stack: HTTPS, TLS versions, plain HTTP, main page"),
 ]
 
-# Sentences of the subject (v1.2) behind every KO.
+# Sentences of the subject (v1.3) behind every KO.
 Q = {
     "webapp": "The work achieved for this activity must be a web "
               "application, and requires a frontend, backend, and a "
@@ -103,8 +106,8 @@ Q = {
                  "Podman, or equivalent) and run with a single command.",
     "chrome": "Your website must be compatible with the latest stable "
               "version of Google Chrome.",
-    "console": "No warnings or errors should appear in the browser "
-               "console.",
+    "console": "No warnings or errors about the Javascript code should "
+               "appear in the browser console.",
     "legal": "The activity must include accessible Privacy Policy and "
              "Terms of Service pages with relevant content.",
     "legal_ko": "Missing or inadequate Privacy Policy/Terms of Service "
@@ -1734,7 +1737,7 @@ def language_counts(text):
 
 
 # --------------------------------------------------------------------------
-# modules: the subject's list (v1.2)
+# modules: the subject's list (v1.3)
 # --------------------------------------------------------------------------
 
 CATEGORIES = (r"web|accessibility( and internationali[sz]ation)?|"
@@ -3408,6 +3411,11 @@ def page_assets(html):
     return out
 
 
+def is_script(tag, url):
+    """A file of the page that is JavaScript code."""
+    return tag == "script" or bool(re.search(r"\.m?js($|[?#])", url, re.I))
+
+
 def group_live(rep, proj):
     rep.section("live")
     comp = proj.compose
@@ -3516,7 +3524,7 @@ def live_page(rep, port):
             break
         status, headers, body = http_get(port, path, host=host)
     ok = status is not None and status < 400
-    ko(rep, f"https://{host}{path} answers", ok, "console",
+    ko(rep, f"https://{host}{path} answers", ok, "webapp",
        got=None if ok else (f"HTTP {status}" if status else str(headers)))
     if not ok or not isinstance(headers, dict):
         return
@@ -3526,41 +3534,55 @@ def live_page(rep, port):
         warn(rep, "the main page has no <meta name=\"viewport\">",
              quote="responsive")
     assets = page_assets(body)
-    mixed = [u for _, u in assets if u.lower().startswith("http://")]
-    ko(rep, "no http:// file on the page (mixed content)", not mixed,
-       "console", got=cap(mixed, 4) or None,
-       hint=f'"{Q["https"]}"' if mixed else None)
+    mixed = [(t, u) for t, u in assets if u.lower().startswith("http://")]
+    js = [u for t, u in mixed if is_script(t, u)]
+    ko(rep, "no http:// script on the page (mixed content)", not js,
+       "console", got=cap(js, 4) or None,
+       hint="Chrome blocks it" if js else None)
+    other = [u for t, u in mixed if not is_script(t, u)]
+    if other:
+        warn(rep, "http:// files on the page (mixed content): "
+             + cap(other, 4), "not JavaScript code (v1.3): up to the "
+             "evaluator", quote="https")
     local = []
-    for _, u in assets:
+    for t, u in assets:
         if u.startswith(("data:", "blob:", "#", "mailto:")):
             continue
         m = re.match(r"(?:https:)?//(localhost|127\.0\.0\.1)(:\d+)?(/.*)?$",
                      u, re.I)
         if m:
             if (int(m.group(2)[1:]) if m.group(2) else 443) == port:
-                local.append(m.group(3) or "/")
+                local.append((t, m.group(3) or "/"))
             continue
         if re.match(r"[a-z]+:|//", u, re.I):
             continue        # another site: never contacted
         base = path.rsplit("/", 1)[0] + "/"
-        local.append(u if u.startswith("/") else base + u)
+        local.append((t, u if u.startswith("/") else base + u))
     local = list(dict.fromkeys(local))[:20]
-    broken = []
+    broken, broken_js = [], []
     with futures.ThreadPoolExecutor(8) as pool:
-        for u, (st, _, _) in zip(local, pool.map(
-                lambda x: http_get(port, x, host=host), local)):
+        for (t, u), (st, _, _) in zip(local, pool.map(
+                lambda x: http_get(port, x[1], host=host), local)):
             if st is None or st >= 400:
                 why = f"HTTP {st}" if st else "no answer"
-                broken.append(f"{u} ({why})")
-    if local:
-        ko(rep, f"the {len(local)} file(s) of the page load", not broken,
-           "console", got=cap(broken, 4) or None)
+                (broken_js if is_script(t, u) else broken).append(
+                    f"{u} ({why})")
+    scripts = [u for t, u in local if is_script(t, u)]
+    if scripts:
+        ko(rep, f"the {len(scripts)} script(s) of the page load",
+           not broken_js, "console", got=cap(broken_js, 4) or None)
+    if broken:
+        warn(rep, "files of the page that do not load: " + cap(broken, 4),
+             "not JavaScript code (v1.3): up to the evaluator",
+             quote="console")
+    elif local and len(scripts) < len(local):
+        rep.check(f"the {len(local) - len(scripts)} other file(s) of the "
+                  "page load", True)
     if not re.search(r"<link[^>]+rel\s*=\s*[\"'][^\"']*icon", body, re.I):
         st, _, _ = http_get(port, "/favicon.ico", host=host)
         if st is None or st >= 400:
-            warn(rep, f"/favicon.ico answers {st or 'nothing'}",
-                 "Chrome asks for it: a <link rel=\"icon\"> avoids the "
-                 "error", quote="console")
+            rep.info(f"/favicon.ico answers {st or 'nothing'} (Chrome logs "
+                     "it; not about the JavaScript code)")
 
 
 # --------------------------------------------------------------------------
@@ -3598,7 +3620,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("ft_transcendence", args.project, subject="1.2",
+    core.header("ft_transcendence", args.project, subject="1.3",
                 note="the repository is only read; the live group looks at "
                      "a stack that is already running", verbose=args.verbose)
     proj = Project(args.project)

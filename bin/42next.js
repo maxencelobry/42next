@@ -173,9 +173,11 @@ const C_PROJECTS = [
     },
   },
   {
-    // "Makefile, *.c, *.h in directory coders/", program name codexion
+    // "Makefile at the root, *.c and *.h in the folder of your choice", program name codexion
+    // (an older version put them in coders/)
     id: 'codexion', name: 'Codexion', group: 'C', tester: 'codexion/run.py',
-    score: (d) => (/codexion/.test(read(path.join(d, 'coders', 'Makefile'))) ? 60 : 0)
+    score: (d) => (/codexion/.test(read(path.join(d, 'Makefile'))) ? 60 : 0)
+      + (/codexion/.test(read(path.join(d, 'coders', 'Makefile'))) ? 50 : 0)
       + (exists(d, 'coders') && ls(path.join(d, 'coders')).some((n) => n.endsWith('.c')) ? 10 : 0)
       + (path.basename(d) === 'coders' && /codexion/.test(read(path.join(d, 'Makefile'))) ? 50 : 0),
   },

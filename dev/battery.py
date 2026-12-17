@@ -279,6 +279,131 @@ with open(a.output, "w") as fh:
 '''
 
 
+# Fly-in v2.6 fake: canned outputs for a few maps of the tester
+FLY_V26 = """import sys
+
+OUT = {
+    "vault": "D1-start-vault\\nD1-vault D2-start-vault\\nD1-goal D2-vault\\n"
+             "D2-goal",
+    "storm": "D1-storm D2-p1\\nD2-p2\\nD1-goal D2-p3\\nD2-goal",
+}
+
+if __name__ == "__main__":
+    with open(sys.argv[1]) as fh:
+        text = fh.read()
+    nb = int(text.split()[1])
+    for word, out in OUT.items():
+        if "hub: " + word in text:
+            print(out)
+            break
+    else:
+        if "connection: start-goal" in text:
+            print("\\n".join(f"D{i}-goal" for i in range(1, nb + 1)))
+        elif "connection: b-goal" not in text:
+            print("Error: no path from start to goal")
+"""
+
+CODEXION_README_FR = (
+    "# Codexion\n\nLe projet est une simulation de codeurs et de dongles. "
+    "Les codeurs sont des threads et les dongles sont des ressources "
+    "protégées par des mutex. Le programme est écrit en C et il utilise une "
+    "file de priorité pour la planification, avec une politique fifo ou "
+    "edf. Le moniteur vérifie les délais et il affiche un message quand un "
+    "codeur est épuisé. Les messages sont protégés par un mutex pour que les "
+    "lignes ne se mélangent pas dans la sortie du programme.\n")
+PACMAN_NO_MLX = (
+    '"""Game."""\nimport pygame as pg\n\n\n'
+    'def play() -> None:\n    """Play."""\n    pg.mixer.quit()\n'
+    '    pg.mixer.Sound("eat.wav").play()\n'
+    '    pg.joystick.Joystick(0)\n    pg.draw.rect(None, (0, 0, 0), '
+    '(0, 0, 1, 1))\n')
+
+SMITH_MCP_MBPP = '''"""Plain-text run_tests, final_answer as a tool."""
+import json
+import sys
+
+TOOLS = [{"name": "run_tests", "inputSchema": {"type": "object",
+          "properties": {"code": {}, "test_list": {}}}},
+         {"name": "final_answer", "inputSchema": {"type": "object",
+          "properties": {"answer": {}}}}]
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    m = msg["method"]
+    r = {}
+    if m == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+             "serverInfo": {"name": "fake", "version": "1"}}
+    elif m == "tools/list":
+        r = {"tools": TOOLS}
+    elif m == "tools/call":
+        r = {"content": [{"type": "text", "text": "all tests passed"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": r}),
+          flush=True)
+'''
+
+TAP_CARGO = {
+    "Cargo.toml": "[package]\nname = \"tap\"\nversion = \"0.1.0\"\n"
+                  "edition = \"2021\"\n\n[[bin]]\nname = \"server\"\n"
+                  "path = \"src/server.rs\"\n",
+    "src/server.rs": "fn main() {}\n",
+    ".cargo/config.toml": "[alias]\nlint = \"clippy\"\n",
+}
+CMM_OLD_SDK = """class Small_LLM_Model:
+    def get_path_to_vocabulary_json(self) -> str:
+        return ""
+"""
+CMM_OLD_MAIN = """from llm_sdk import Small_LLM_Model
+
+print(Small_LLM_Model().get_path_to_vocabulary_json())
+"""
+
+
+def codexion_root_fake(d):
+    os.makedirs(d + "/src")
+    write(d + "/src/main.c", CODEXION_FAKE)
+    write(d + "/Makefile", CODEXION_MAKEFILE.replace("main.c", "src/main.c"))
+
+
+def smith_bench_fake(d):
+    os.makedirs(d + "/runs")
+    tasks = ("sympy__sympy-14711", "sympy__sympy-13480",
+             "pydata__xarray-4629")
+    for m in range(5):
+        for t in tasks:
+            step = {"step": 1, "input_tokens": 1, "output_tokens": 1,
+                    "request_time_ms": 1.0,
+                    "timestamp": "2026-12-01T10:00:00",
+                    "api_url": "https://openrouter.ai/api/v1",
+                    "model_name": f"org/model-{m}", "llm_output": "",
+                    "sandbox_input": "", "sandbox_output": "", "retries": 0}
+            sol = {"task_id": t, "benchmark": "swebench", "success": False,
+                   "solution": "", "iterations": 1, "total_requests": 1,
+                   "total_input_tokens": 1, "total_output_tokens": 1,
+                   "total_time_seconds": 1.0, "system_prompt": "",
+                   "error": None, "timestamp": "2026-12-01T10:00:00",
+                   "steps": [step]}
+            write(f"{d}/runs/{m}_{t}.json", json.dumps(sol))
+    write(d + "/BENCHMARK_REPORT.md", "# Setup\n\nOpenRouter: "
+          + ", ".join(tasks) + "\n")
+
+
+def tap_cargo(d):
+    os.makedirs(d + "/src")
+    os.makedirs(d + "/.cargo")
+    for name, text in TAP_CARGO.items():
+        write(d + "/" + name, text)
+
+
+def cmm_old_sdk(d):
+    os.makedirs(d + "/src")
+    os.makedirs(d + "/llm_sdk")
+    write(d + "/src/__init__.py", "")
+    write(d + "/src/__main__.py", CMM_OLD_MAIN)
+    write(d + "/llm_sdk/__init__.py", CMM_OLD_SDK)
+
+
 def codexion_fake(d):
     os.makedirs(d + "/coders")
     write(d + "/coders/main.c", CODEXION_FAKE)
@@ -613,6 +738,97 @@ def cases():
                  "    restart: always\n    volumes:\n"
                  "      - /home/wil/data/db:/var/lib/mysql\n")),
              want=[r"KO +mariadb volume .*: Docker named volume, not a bind",
+                   r"older subject"]))
+    # ------------------------------------------------------------ 2026-12-17
+    # testers brought to the current version of their subject
+    add(Case("flyin v2.6 restricted moves, disconnected map", "", "flyin",
+             ["--only", "rules", "--verbose"],
+             mutate=lambda d: write(d + "/fly.py", FLY_V26),
+             want=[r"OK +restricted_queue .*: valid simulation, 4 turns",
+                   r"OK +restricted_queue .*: restricted moves printed",
+                   r"KO +restricted \(.*: restricted moves printed "
+                   r"D<ID>-<connection>, then D<ID>-<zone>",
+                   r"D1-storm on turn 1, the turn D1 leaves start",
+                   r"older subject", r"v1\.2 output format",
+                   r"OK +unsolvable map: stops and says",
+                   r"KO +disconnected map: stops and says"],
+             never=[r"max_link_capacity=1\): D1 D2",
+                    r"KO +restricted_queue"]))
+    add(Case("flyin v2.6 dash in a zone name, no class, no README example",
+             "", "flyin", ["--only", "parser,lint,readme"],
+             mutate=lambda d: (write(d + "/fly.py", TELEPORT), write(
+                 d + "/README.md", "*This activity has been created as part "
+                 "of the 42 curriculum by mlobry.*\n\n## Description\nDrones"
+                 ".\n\n## Instructions\nmake run\n\n## Resources\nAI was not "
+                 "used.\n\n## Algorithm\nA BFS, colored output.\n")),
+             want=[r"KO +dash_name: refused with an error",
+                   r"KO +object-oriented: 0 class",
+                   r"KO +example input and expected output"]))
+    add(Case("flyin v2.6 subject optimum missed is a WARN", "", "flyin",
+             ["--only", "maps"],
+             mutate=lambda d: (write(d + "/fly.py", FLY_V26),
+                               os.makedirs(d + "/maps/easy"), write(
+                 d + "/maps/easy/03_basic_capacity.txt",
+                 "nb_drones: 4\nstart_hub: start 0 0\nend_hub: goal 1 0\n"
+                 "connection: start-goal\n")),
+             want=[r"WARN maps/easy/03_basic_capacity\.txt: 4 turns, the "
+                   r"subject's optimum is 3 \(more than 25% above it\)"],
+             never=[r"^ *KO "]))
+    add(Case("codexion v1.4 Makefile in coders/ is KO, older subject", "",
+             "codexion", ["--only", "files"], mutate=codexion_fake,
+             want=[r"KO +Makefile at the root of the repository",
+                   r"the Makefile is in coders/", r"older subject"]))
+    add(Case("codexion v1.4 sources in any folder, README not in English",
+             "", "codexion", ["--only", "files,readme,sim"],
+             mutate=lambda d: (codexion_root_fake(d),
+                               write(d + "/README.md", CODEXION_README_FR)),
+             want=[r"KO +README.md written in English", r"older subject",
+                   r"run: \./codexion "],
+             never=[r"KO +Makefile at the root", r"cd coders"]))
+    add(Case("pacman v1.5 sound and joystick have no MLX equivalent", "",
+             "pacman", ["--only", "source"],
+             mutate=lambda d: write(d + "/pac-man.py", PACMAN_NO_MLX),
+             want=[r"WARN +sound: no MLX equivalent \(pygame\.mixer\.Sound",
+                   r"WARN +joystick / gamepad: no MLX equivalent"],
+             never=[r"pygame\.mixer\.quit", r"pygame\.draw"]))
+    add(Case("agent_smith v1.3 REPL: exit, a directory next to the allowed "
+             "one", "", "agent_smith", ["--only", "sandbox"],
+             mutate=smith_fake,
+             want=[r"KO\s+exit: the sandbox exits",
+                   r"KO\s+open\(\) in allowed-x/"]))
+    add(Case("agent_smith v1.3 tools: run_tests JSON, no final_answer tool, "
+             "TESTBED_PATH", "", "agent_smith", ["--only", "tools"],
+             mutate=lambda d: (
+                 write(d + "/mcp_tools_mbpp.py", SMITH_MCP_MBPP),
+                 write(d + "/mcp_tools_swebench.py",
+                       'import os\nROOT = os.environ.get("REPO_PATH")\n')),
+             want=[r"KO\s+the SWE-bench tools read TESTBED_PATH",
+                   r"KO\s+mcp_tools_mbpp\.py: no final_answer tool",
+                   r"KO\s+run_tests\(the right function.*a JSON string"]))
+    add(Case("agent_smith v1.3 benchmark: 5 models from one provider", "",
+             "agent_smith", ["--only", "benchmark"], mutate=smith_bench_fake,
+             want=[r"KO\s+at least 2 providers \(1 api_url host",
+                   r"older subject"],
+             never=[r"KO\s+at least 5 models"]))
+    add(Case("answer_protocol v1.4 Cargo instead of a Makefile", "",
+             "answer_protocol", ["--only", "files,makefile"],
+             mutate=tap_cargo,
+             want=[r"WARN +Cargo: no run-server, run-client, "
+                   r"run-client-gui"],
+             never=[r"KO +a building tool", r"KO +rules:",
+                    r"KO +Cargo matches"]))
+    add(Case("answer_protocol v1.4 Cargo for C sources is KO", "",
+             "answer_protocol", ["--only", "files"],
+             mutate=lambda d: (write(d + "/Cargo.toml",
+                                     "[package]\nname = \"x\"\n"),
+                               write(d + "/main.c", "int main(void) "
+                                     "{ return (0); }\n")),
+             want=[r"KO +Cargo matches the language of the sources"]))
+    add(Case("call_me_maybe v1.2 llm_sdk of v1.1 is KO", "",
+             "call_me_maybe", ["--only", "files,lint"],
+             mutate=cmm_old_sdk,
+             want=[r"KO +llm_sdk/ is the current package",
+                   r"KO +no llm_sdk method of an older subject",
                    r"older subject"]))
     add(Case("transcendence 8 points and a compose password", "",
              "transcendence", ["--only", "modules,credentials"],

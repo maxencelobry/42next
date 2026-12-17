@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - Fly-in tester (subject v1.2).
+"""42next - Fly-in tester (subject v2.6).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -8,15 +8,22 @@ The subject does not name the main script nor say how the map is given:
 the command comes from `make -n run` (the .py file it runs, the map file
 it passes), else from the .py file at the root with a __main__ block. The
 program then runs on map files written by the tester, inside a temporary
-copy of the project, and every D<ID>-<zone> line it prints is replayed
-here, turn by turn: adjacent zones only, no blocked zone, 2 turns to enter
-a restricted zone, max_drones per zone, max_link_capacity per connection,
-every drone delivered. The number of turns is compared with the best
-possible one (worked out for each map of the tester) and, for the map
-files of the repository, with the benchmark targets of the subject.
+copy of the project, and every D<ID>-<zone> / D<ID>-<connection> token it
+prints is replayed here, turn by turn: adjacent zones only, no blocked
+zone, 2 turns to enter a restricted zone (arrival on the next turn, no
+wait on the connection, the connection freed on the arrival turn),
+max_drones per zone at the end of each turn, max_link_capacity per
+connection, every drone delivered. The number of turns is compared with
+the best possible one (worked out for each map of the tester by an exact
+search) and, for the map files of the repository, with the optimum of
+the subject's table: more turns is a WARN, never a KO ("Speed never
+causes a submission to fail").
 
-A restricted move may be printed when the drone leaves or when it
-arrives (the subject does not say): both readings are tried.
+A restricted move is printed D<ID>-<connection> on the turn the drone
+leaves, D<ID>-<zone> on the turn it arrives. The v1.2 forms (only
+D<ID>-<zone>, printed when the drone leaves or when it arrives) are still
+replayed, so the other rules are checked, but they are a KO (older
+subject).
 
 No window is opened: DISPLAY / WAYLAND_DISPLAY are removed, SDL uses its
 dummy driver, and stdin gives empty lines (a "press Enter" goes on).
@@ -45,18 +52,20 @@ GROUPS = [
     ("files", "Makefile, .gitignore, the main script at the root"),
     ("makefile", "Makefile rules: install, run, debug, clean, lint (flags)"),
     ("lint", "flake8, mypy with the subject's flags, docstrings, no graph "
-             "library"),
-    ("readme", "README.md requirements (+ algorithm, visual representation)"),
+             "library, classes"),
+    ("readme", "README.md requirements (+ algorithm, visual representation, "
+               "example)"),
     ("repo", "repository hygiene"),
     ("parser", "invalid map files: stop with a clear error, no traceback"),
     ("syntax", "valid maps: comments, tags in any order, names, colors"),
-    ("rules", "simulations replayed: moves, capacities, restricted, blocked"),
+    ("rules", "simulations replayed: moves, capacities, restricted, "
+              "blocked, unsolvable maps"),
     ("drones", "1 drone, 120 drones, a 12x12 grid"),
-    ("maps", "the map files of the repository, benchmark targets"),
+    ("maps", "the map files of the repository, the subject's optimum"),
     ("visual", "visual feedback: colored output or a graphical interface"),
 ]
 
-# Sentences of the subject (v1.2) behind every KO.
+# Sentences of the subject (v2.6) behind every KO.
 Q = {
     "crash": "If your program crashes due to unhandled exceptions during "
              "the review, it will be considered non-functional.",
@@ -81,17 +90,25 @@ Q = {
            "connections) must be positive integers.",
     "order": "Tags inside brackets can appear in any order.",
     "comments": "Comments start with '#' and are ignored.",
-    "names": "Zone names can use any valid characters and are not "
-             "restricted.",
+    "names": "Zone names can use any valid characters except dashes and "
+             "spaces.",
+    "hub_cap": "If such metadata is present on those two zones, it is "
+               "ignored and is not a validation error.",
+    "unsolvable": "the program must detect it and report it clearly "
+                  "instead of crashing or running indefinitely.",
     "colors": "Accepted values for color are any valid single-word strings "
               "(e.g., red, blue, gray). There is no fixed list of allowed "
               "colors.",
     "optional": "All metadata is optional and enclosed in brackets [...] "
                 "with default values",
     "any": "The program must be able to handle any number of drones.",
-    "format": "A line must list all the drone movements that occur during "
-              "that turn, space-separated. Each movement must follow the "
-              "format: D<ID>-<zone>.",
+    "format": "Each movement must follow the format: D<ID>-<zone>, or "
+              "D<ID>-<connection> in case of drones still in flight toward "
+              "restricted zones.",
+    "in_flight": "Move to a connection towards a restricted zone (that "
+                 "requires 2 turns to be reached). In this case, the drone "
+                 "MUST reach its destination during the next turn. It can't "
+                 "wait extra turns on the connection.",
     "end": "The simulation ends when all drones have reached the end zone.",
     "adjacent": "Move to an adjacent connected zone (if capacity allows).",
     "blocked": "blocked - Inaccessible zone. Drones must not enter or pass "
@@ -99,8 +116,8 @@ Q = {
     "restricted": "restricted - A sensitive or dangerous zone. Movement to "
                   "this zone costs 2 turns.",
     "transit": "For multi-turn movements (restricted zones), the drone "
-               "occupies the connection during transit but arrives at the "
-               "destination after the specified number of turns.",
+               "occupies the connection during transit and MUST arrive at "
+               "the destination after the specified number of turns.",
     "zone_cap": "A drone may not move into a zone that would exceed its "
                 "maximum capacity.",
     "link_cap": "Connection capacity (max_link_capacity) defined on "
@@ -112,16 +129,18 @@ Q = {
               "to the end zone in the fewest possible simulation turns.",
     "priority": "priority - A preferred zone. Movement to this zone costs 1 "
                 "turn but should be prioritized in pathfinding.",
-    "bench": "The following performance targets define the expected "
-             "optimization level your implementation must achieve.",
+    "bench": "Meeting a map's optimum demonstrates a well-optimized "
+             "implementation; missing it is not a failure, but will be "
+             "recorded during peer evaluation.",
     "visual": "Visual Representation: Your implementation must provide "
               "visual feedback of the simulation",
-    "graph": "Any library that helps for graph logic are forbidden. (such "
+    "graph": "Any library that helps with graph logic is forbidden. (such "
              "as networkx, graphlib, etc.)",
+    "oop": "The project must be completely object-oriented.",
     "root": "Place all your files at the root of your repository.",
     "flake8": "Your activity must adhere to the flake8 coding standard.",
-    "mypy": "Use mypy for static type checking. All functions must pass "
-            "mypy without errors.",
+    "mypy": "The project must be completely typesafe. Using flake8 and "
+            "mypy is mandatory.",
     "docstring": "Include docstrings in functions and classes following "
                  "PEP 257",
     "makefile": "Include a Makefile in your activity to automate common "
@@ -141,6 +160,8 @@ Q = {
                    "implementation strategy must also be included.",
     "readme_visual": "Documentation of the visual representation features "
                      "and how they enhance the user experience.",
+    "readme_example": "Example input and expected output demonstrating the "
+                      "program's functionality.",
 }
 
 LINT_FLAGS = ("--warn-return-any", "--warn-unused-ignores",
@@ -164,6 +185,9 @@ ERRORISH = re.compile(
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*"
                      r"(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|"
                      r"\x1b[=>78DEHMNOc]")
+UNSOLVED = re.compile(r"no (?:valid |possible )?(?:path|route|way)|"
+                      r"unreachable|unsolvable|disconnected|impossible|"
+                      r"not reachable|no solution|cannot reach", re.I)
 TOKEN_RE = re.compile(r"D(\d+)-(\S+)")
 LABEL_RE = re.compile(r"(?i)\b(?:turn|step|tour|round|t)\s*#?\s*(\d+)")
 
@@ -245,6 +269,7 @@ class Map:
         self.start = None
         self.end = None
         self.links = {}         # frozenset({a, b}) -> max_link_capacity
+        self.names = {}         # frozenset({a, b}) -> "a-b" as written
         self.adj = {}
 
     def kind(self, z):
@@ -306,14 +331,17 @@ def parse_map(text):
                 raise MapError(no, "coordinates must be integers")
             if name in m.zones:
                 raise MapError(no, f"zone {name} defined twice")
+            if "-" in name:
+                raise MapError(no, f"zone name {name} holds a dash")
             for k in meta:
                 if k not in ("zone", "color", "max_drones"):
                     raise MapError(no, f"unknown metadata {k}")
             kind = meta.get("zone", "normal")
             if kind not in ZONE_TYPES:
                 raise MapError(no, f"unknown zone type {kind}")
+            # max_drones on start_hub / end_hub: ignored, not an error
             cap = positive(meta["max_drones"], no, "max_drones") \
-                if "max_drones" in meta else 1
+                if "max_drones" in meta and key == "hub" else 1
             m.zones[name] = (int(x), int(y), kind, meta.get("color"), cap)
             m.adj[name] = set()
             if key == "start_hub":
@@ -341,6 +369,7 @@ def parse_map(text):
                                      "max_link_capacity") \
                 if "max_link_capacity" in meta else 1
             a, b = pair
+            m.names[key2] = f"{a}-{b}"
             m.adj[a].add(b)
             m.adj[b].add(a)
         elif key == "nb_drones":
@@ -355,7 +384,8 @@ def parse_map(text):
 
 
 def split_link(body, zones):
-    """'a-b' -> (a, b) with both zones defined (names may hold a '-')."""
+    """'a-b' -> (a, b) with both zones defined (tried at every dash: an
+    invalid map may still hold one in a name)."""
     if " " in body:
         return None
     for i, c in enumerate(body):
@@ -428,6 +458,9 @@ class Replay:
         self.paths = {}         # id -> [zones]
         self.delivered = 0
         self.reading = ""
+        # restricted moves: [turn it leaves, drone, how it is printed when
+        # not as the subject says (else None), v1.2 form]
+        self.forms = []
 
 
 def resolve(m, name, cur):
@@ -442,8 +475,9 @@ def resolve(m, name, cur):
 
 
 def replay(m, turns, arrival):
-    """Replay the turns. arrival: a restricted move is printed on the turn
-    the drone arrives (else on the turn it leaves)."""
+    """Replay the turns. arrival: a restricted move printed D<ID>-<zone>
+    only is read as printed on the turn the drone arrives (else on the turn
+    it leaves). A D<ID>-<connection> token is always the turn it leaves."""
     r = Replay()
     errs = []
 
@@ -467,17 +501,40 @@ def replay(m, turns, arrival):
     last = max((t for t, _, _ in turns), default=0)
     stays = []                  # (drone, zone, from turn, to turn)
     on_link = []                # (drone, link, turn)
+    forms = r.forms
+
+    def form(i, text, old=False):
+        if forms[i][2] is None:
+            forms[i][2:] = [text, old]
+
     for d, toks in sorted(per.items()):
         cur, free, notice, done = m.start, 1, None, None
         since = 0               # end of the turn the drone arrived in cur
         path = [cur]
+        late = None             # arrival turn of a crossing not printed
         for t, name in toks:
-            if notice and t == notice[0]:
-                dest, _ = resolve(m, name, notice[2])
-                if dest == notice[1]:
-                    notice = None
+            if notice:
+                at, goal, frm, i = notice
+                notice = None
+                dest = resolve(m, name, frm)[0] if t == at else None
+                if dest == goal:
+                    if name != goal:
+                        form(i, f"D{d}-{name} again on turn {t}, the turn "
+                             f"D{d} arrives in {goal} (D{d}-{goal} expected)")
+                        late = at
                     continue
-            notice = None
+                form(i, f"no D{d}-{goal} on turn {at}, the turn D{d} "
+                     f"arrives in {goal}")
+                late = at
+            if late is not None:
+                pair = split_link(name, m.zones)
+                if name == cur or (pair and set(pair) == {path[-2], cur}):
+                    err(t, f"D{d}-{name}: D{d} left {path[-2]} on turn "
+                        f"{late - 1}, it must arrive in restricted {cur} on "
+                        f"turn {late}, not wait on the connection",
+                        "in_flight")
+                    break
+                late = None
             if done is not None:
                 err(t, f"D{d}-{name}: D{d} was delivered at turn {done}",
                     "delivered")
@@ -512,16 +569,36 @@ def replay(m, turns, arrival):
                 break
             arrive = depart + cost - 1
             stays.append((d, cur, since, depart - 1))
-            for k in range(depart, arrive + 1):
-                on_link.append((d, frozenset((cur, dest)), k))
+            # a restricted connection is freed on the turn the drone
+            # arrives: it counts on the turn it leaves only
+            on_link.append((d, frozenset((cur, dest)), depart))
+            conn = m.names[frozenset((cur, dest))]
+            if transit and cost == 1:
+                forms.append([depart, d, f"D{d}-{name} on turn {t}: a "
+                              f"connection token toward {dest}, which is "
+                              f"not restricted (D{d}-{dest} expected)",
+                              False])
+            elif cost == 2:
+                forms.append([depart, d, None, False])
+                if depart < t:
+                    form(-1, f"D{d}-{name} only on turn {t}, the turn D{d} "
+                         f"arrives (D{d}-{conn} expected on turn {depart})",
+                         True)
+                elif not transit:
+                    form(-1, f"D{d}-{name} on turn {t}, the turn D{d} "
+                         f"leaves {cur} (D{d}-{conn} expected, then "
+                         f"D{d}-{dest} on turn {t + 1})", True)
             if cost == 2 and depart == t:
-                notice = (t + 1, dest, cur)
+                notice = (t + 1, dest, cur, len(forms) - 1)
             free = arrive + 1
             since = arrive
             cur = dest
             path.append(cur)
             if cur == m.end:
                 done = arrive
+        if notice:
+            form(notice[3], f"no D{d}-{notice[1]} on turn {notice[0]}, the "
+                 f"turn D{d} arrives in {notice[1]}")
         r.paths[d] = path
         if done is None:
             stays.append((d, cur, since, None))
@@ -862,9 +939,7 @@ def check_sim(ctx, label, m, path, best=None, timeout=TIMEOUT):
              "turn (killed)", "every drone was delivered; a window left "
              "open, or a wait for a key?\n" + where)
     rep.check(name + f" ({out.elapsed:.1f}s)", True)
-    if r.reading.startswith("arrive"):
-        rep.info(f"{label}: restricted moves are printed on the turn the "
-                 "drone arrives")
+    check_forms(rep, label, r, where)
     if best is not None:
         if r.turns > best:
             warn(rep, f"{label}: {r.turns} turns, {best} is possible",
@@ -877,6 +952,25 @@ def check_sim(ctx, label, m, path, best=None, timeout=TIMEOUT):
         rep.info("turn lines with other text, read anyway: "
                  + out.moves.extra[:100])
     return r
+
+
+def check_forms(rep, label, r, where):
+    """Restricted moves: D<ID>-<connection> on the turn the drone leaves,
+    D<ID>-<zone> on the turn it arrives."""
+    if not r.forms:
+        return
+    bad = [f for f in r.forms if f[2]]
+    name = f"{label}: restricted moves printed D<ID>-<connection>, then " \
+        "D<ID>-<zone>"
+    if not bad:
+        rep.check(name, True)
+        return
+    ko(rep, name, False, "format",
+       got=f"{len(bad)}/{len(r.forms)} move(s) printed otherwise",
+       detail=f"turn {bad[0][0]}: {bad[0][2]}\n{where}")
+    if any(f[3] for f in bad):
+        rep.old_subject("restricted moves printed D<ID>-<zone> only (v1.2 "
+                        "output format)")
 
 
 # --------------------------------------------------------------------------
@@ -906,7 +1000,7 @@ SUBJECT_EXAMPLE = lines(
 
 # name: (text, best number of turns or None, what it checks)
 RULE_MAPS = [
-    ("example", SUBJECT_EXAMPLE, 6, "the example of the subject"),
+    ("example", SUBJECT_EXAMPLE, 5, "the example of the subject"),
     ("linear", lines(
         "nb_drones: 2", "start_hub: start 0 0", "hub: a 1 0", "hub: b 2 0",
         "end_hub: goal 3 0", "connection: start-a", "connection: a-b",
@@ -940,6 +1034,11 @@ RULE_MAPS = [
         "connection: start-storm", "connection: storm-goal",
         "connection: start-p1", "connection: p1-p2", "connection: p2-p3",
         "connection: p3-goal"), 4, "a restricted shortcut, 2 turns"),
+    ("restricted_queue", lines(
+        "nb_drones: 2", "start_hub: start 0 0",
+        "hub: vault 1 0 [zone=restricted]", "end_hub: goal 2 0",
+        "connection: start-vault", "connection: vault-goal"), 4,
+     "2 drones queueing for a restricted connection"),
     ("blocked", lines(
         "nb_drones: 2", "start_hub: start 0 0",
         "hub: wall 1 0 [zone=blocked color=gray]", "hub: a 0 1",
@@ -975,6 +1074,9 @@ UNSOLVABLE_MAP = lines(
     "nb_drones: 2", "start_hub: start 0 0",
     "hub: wall 1 0 [zone=blocked]", "end_hub: goal 2 0",
     "connection: start-wall", "connection: wall-goal")
+DISCONNECTED_MAP = lines(
+    "nb_drones: 2", "start_hub: start 0 0", "hub: a 1 0", "hub: b 3 0",
+    "end_hub: goal 4 0", "connection: start-a", "connection: b-goal")
 
 SYNTAX_MAPS = [
     ("comments", lines(
@@ -1007,6 +1109,11 @@ SYNTAX_MAPS = [
         "hub: a  -1 0", "end_hub: goal 4 2", "connection:   start-a",
         "connection: a-goal"), 3, "optional",
      "no brackets, negative coordinates, extra spaces"),
+    ("hub_capacity", lines(
+        "nb_drones: 4", "start_hub: start 0 0 [max_drones=1]",
+        "end_hub: goal 1 0 [max_drones=1 color=red]",
+        "connection: start-goal [max_link_capacity=4]"), 1, "hub_cap",
+     "max_drones on start_hub / end_hub is ignored"),
 ]
 
 # name: (text, line of the error, quote, KO when accepted)
@@ -1085,6 +1192,10 @@ BAD_MAPS = [
         "nb_drones: 1", "start_hub: s 0 0", "hub: a 1 0 [restricted]",
         "end_hub: g 2 0", "connection: s-a", "connection: a-g"), 3,
      "meta", True),
+    ("dash_name", lines(
+        "nb_drones: 1", "start_hub: s 0 0", "hub: a-b 1 0",
+        "end_hub: g 2 0", "connection: s-a-b", "connection: a-b-g"), 3,
+     "names", True),
     ("unknown_line", lines(
         "nb_drones: 1", "start_hub: s 0 0", "end_hub: g 1 0",
         "portal: s 5 5", "connection: s-g"), 4, "parse", True),
@@ -1175,7 +1286,8 @@ def group_rules(ctx):
             for n, t, best, what in RULE_MAPS]
     prio = ctx.write_map("priority", PRIORITY_MAP)
     dead = ctx.write_map("unsolvable", UNSOLVABLE_MAP)
-    ctx.prefetch([p for _, _, p, _, _ in todo] + [prio, dead])
+    apart = ctx.write_map("disconnected", DISCONNECTED_MAP)
+    ctx.prefetch([p for _, _, p, _, _ in todo] + [prio, dead, apart])
     for name, m, path, best, what in todo:
         check_sim(ctx, f"{name} ({what})", m, path, best)
     if missing_skip(ctx):
@@ -1187,24 +1299,36 @@ def group_rules(ctx):
         if "fast" not in path:
             warn(rep, "priority: the drone did not take the priority zone",
                  "path: " + " -> ".join(path), quote="priority")
-    out = ctx.run(dead)
-    where = "run: " + ctx.shown(dead) + \
-        "\nthe end zone is only reachable through a blocked zone"
+    check_unsolvable(ctx, "unsolvable map", UNSOLVABLE_MAP, dead,
+                     "the end zone is only reachable through a blocked zone")
+    check_unsolvable(ctx, "disconnected map", DISCONNECTED_MAP, apart,
+                     "no connection between start-a and b-goal")
+
+
+def check_unsolvable(ctx, label, text, path, why):
+    """A valid map with no way to the end: no crash, no hang, a message."""
+    rep = ctx.rep
+    out = ctx.run(path)
+    where = "run: " + ctx.shown(path) + "\n" + why
     if out.traceback or out.crashed:
-        ko(rep, "unsolvable map: no crash", False, "crash", got=out.status(),
+        ko(rep, f"{label}: no crash", False, "unsolvable", got=out.status(),
            detail=traceback_tail(out.all) + "\n" + where)
-    elif out.timed_out:
-        ko(rep, "unsolvable map: the program stops", False, "crash",
+        return
+    if out.timed_out:
+        ko(rep, f"{label}: the program stops", False, "unsolvable",
            got=out.status(), detail=f"output:\n{tail(out.all, 4)}\n{where}")
-    else:
-        m = parse_map(UNSOLVABLE_MAP)
-        r = best_replay(m, out.moves) if out.moves else None
-        if r and r.err and r.err[2] == "blocked":
-            ko(rep, "unsolvable map: no drone through the blocked zone",
-               False, "blocked", got=r.err[1], detail=where)
-        else:
-            rep.check("unsolvable map: stops without a crash ("
-                      + out.status() + ")", True)
+        return
+    m = parse_map(text)
+    r = best_replay(m, out.moves) if out.moves else None
+    if r and r.err and r.err[2] in ("blocked", "adjacent"):
+        ko(rep, f"{label}: no drone through a blocked zone or a missing "
+                "connection", False, r.err[2], got=r.err[1], detail=where)
+        return
+    said = ERRORISH.search(out.all) or UNSOLVED.search(out.all)
+    ko(rep, f"{label}: stops and says the map cannot be solved", bool(said),
+       "unsolvable", got=None if said else f"{out.status()}, no message: "
+       + tail(out.all, 2).replace("\n", " ; "), detail=None if said
+       else where)
 
 
 def grid_map(n, drones):
@@ -1268,16 +1392,17 @@ def group_drones(ctx):
 # the map files of the repository
 # --------------------------------------------------------------------------
 
-# (category, words in the file name, drones, most turns) from 7.7
+# (level, words in the file name, drones, optimum) from 7.7
 TARGETS = [
-    ("easy", r"linear", 2, 6), ("easy", r"fork", 3, 6),
-    ("easy", r"capacity", 4, 8),
-    ("medium", r"dead", 5, 15), ("medium", r"circular|loop", 6, 20),
-    ("medium", r"priority", 4, 12),
-    ("hard", r"maze", 8, 45), ("hard", r"hell|capacity", 12, 60),
-    ("hard", r"ultimate", 15, 35),
+    ("easy", r"linear", 2, 4), ("easy", r"fork", 4, 6),
+    ("easy", r"capacity", 4, 3),
+    ("medium", r"dead", 5, 8), ("medium", r"circular|loop", 6, 10),
+    ("medium", r"priority", 5, 8),
+    ("hard", r"maze", 8, 13), ("hard", r"hell|capacity", 12, 16),
+    ("hard", r"ultimate", 15, 26),
 ]
-LEVEL_MAX = {"easy": 9, "medium": 30, "hard": 59}
+# the v1.2 maps with another number of drones
+OLD_TARGETS = [("easy", r"fork", 3), ("medium", r"priority", 4)]
 CHALLENGER = 45
 
 
@@ -1301,22 +1426,23 @@ def repo_maps(ws_dir):
 
 
 def target_of(rel, nb):
+    """("challenger", None), (None, optimum) for a map of the subject's
+    table (level in the path, words in the file name, drones), ("old",
+    None) for a v1.2 map, or (None, None)."""
     low = rel.lower()
-    level = next((lv for lv in ("challenger", "easy", "medium", "hard")
-                  if lv in low), None)
-    if level == "challenger" or (level is None and
-                                 re.search(r"impossible|dream", low)):
-        return "challenger", None, None
-    if level is None:
-        return None, None, None
     base = os.path.basename(low)
-    named = [t for t in TARGETS if t[0] == level and re.search(t[1], base)]
-    if len(named) == 1 and named[0][2] == nb:
-        return level, named[0][3], True
-    counted = [t for t in TARGETS if t[0] == level and t[2] == nb]
-    if len(counted) == 1:
-        return level, counted[0][3], False
-    return level, None, None
+    if "challenger" in low or re.search(r"impossible|dream", base):
+        return "challenger", None
+    level = next((lv for lv in ("easy", "medium", "hard") if lv in low),
+                 None)
+    named = [t for t in TARGETS if t[0] == level and re.search(t[1], base)
+             and t[2] == nb]
+    if len(named) == 1:
+        return None, named[0][3]
+    if any(lv == level and re.search(w, base) and n == nb
+           for lv, w, n in OLD_TARGETS):
+        return "old", None
+    return None, None
 
 
 def group_maps(ctx):
@@ -1358,21 +1484,22 @@ def group_maps(ctx):
         r = check_sim(ctx, rel, m, p, None, 40)
         if r is None or r.err:
             continue
-        level, most, named = target_of(rel, m.nb)
+        level, best = target_of(rel, m.nb)
         if level == "challenger":
             rep.info(f"{rel}: {r.turns} turns (challenger, record "
                      f"{CHALLENGER}, optional)")
-        elif most is not None and named:
-            ko(rep, f"{rel}: benchmark target (at most {most} turns)",
-               r.turns <= most, "bench", got=f"{r.turns} turns")
-        elif most is not None:
-            if r.turns > most:
-                warn(rep, f"{rel}: {r.turns} turns, the {level} map with "
-                     f"{m.nb} drones has a target of {most}", quote="bench")
-        elif level in LEVEL_MAX and r.turns > LEVEL_MAX[level]:
-            warn(rep, f"{rel}: {r.turns} turns for a {level} map",
-                 f"{level} maps: at most {LEVEL_MAX[level]} turns",
-                 quote="bench")
+        elif level == "old":
+            rep.info(f"{rel}: {m.nb} drones, the map of an older subject "
+                     "(v2.6: another number of drones), no optimum")
+        elif best is not None and r.turns > best:
+            near = "within" if r.turns <= best * 1.25 else "more than"
+            warn(rep, f"{rel}: {r.turns} turns, the subject's optimum is "
+                      f"{best} ({near} 25% above it)", quote="bench")
+        elif best is not None and r.turns == best:
+            rep.check(f"{rel}: the subject's optimum ({best} turns)", True)
+        elif best is not None:
+            rep.info(f"{rel}: {r.turns} turns, fewer than the subject's "
+                     f"optimum ({best}): not the map of the subject?")
 
 
 # --------------------------------------------------------------------------
@@ -1556,11 +1683,21 @@ def group_lint(ctx):
                                 timeout=600)
         typed = pool.submit(mypy) if core.have("mypy") else None
         missing, total, graph = [], 0, []
+        classes, loose = 0, []
         for f in py_files(ws.dir):
             tree, names = imports_of(f)
             if tree is None:
                 continue
             rel = os.path.relpath(f, ws.dir)
+            test = re.search(r"(^|/)tests?/|(^|/)test_[^/]*$|_test\.py$",
+                             rel.replace(os.sep, "/"))
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    classes += 1
+                elif isinstance(node, (ast.FunctionDef,
+                                       ast.AsyncFunctionDef)) \
+                        and node.name != "main" and not test:
+                    loose.append(f"{rel}:{node.lineno} {node.name}")
             for name, no in names:
                 if any(name == g or name.startswith(g + ".")
                        for g in GRAPH_LIBS):
@@ -1592,6 +1729,11 @@ def group_lint(ctx):
                detail=None if res.rc == 0 else core.short_errors(text, 10))
     ko(rep, "no graph library", not graph, "graph",
        got=None if not graph else "; ".join(graph[:4]))
+    if ko(rep, f"object-oriented: {classes} class(es)", classes > 0, "oop",
+          got=None if classes else "no class in the .py files") and loose:
+        more = f"\n... +{len(loose) - 8} more" if len(loose) > 8 else ""
+        warn(rep, f"{len(loose)} function(s) outside a class (main aside)",
+             "\n".join(loose[:8]) + more, quote="oop")
     if missing:
         warn(rep, f"{len(missing)}/{total} functions / classes without a "
                   "docstring", "\n".join(missing[:8])
@@ -1616,6 +1758,12 @@ def group_readme(ctx):
     vis = re.search(r"visual|colou?r|display|graphic|render|terminal "
                     r"output|animation|pygame|curses", low)
     ko(rep, "visual representation documented", bool(vis), "readme_visual")
+    given = re.search(r"nb_drones\s*:|start_hub\s*:|connection\s*:", text)
+    shown = re.search(r"\bD\d+-\S", text)
+    miss = [w for w, ok in (("no map (nb_drones: ...)", given),
+                            ("no D<ID>-<zone> output", shown)) if not ok]
+    ko(rep, "example input and expected output", not miss,
+       "readme_example", got=", ".join(miss) or None)
 
 
 def group_repo(ctx):
@@ -1682,7 +1830,7 @@ def main():
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("Fly-in", args.project, subject="1.2",
+    core.header("Fly-in", args.project, subject="2.6",
                 note="the program runs on map files written by the tester, "
                      "inside a temporary copy; every turn is replayed",
                 verbose=args.verbose)

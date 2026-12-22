@@ -171,9 +171,9 @@ warning, since the project fails as it is.
 
 Each push runs the [CI](.github/workflows/ci.yml): flake8 and mypy on every
 tester, Python 3.9 to 3.13 and Node 18 to 24, the self-test battery (every
-tester on real projects and with injected bugs) and the install on Linux and
-macOS. When everything passes, the commit goes to the `stable` branch, and
-that is what 42next updates to at launch: a broken commit never reaches you.
+tester on small test projects) and the install on Linux and macOS. When
+everything passes, the commit goes to the `stable` branch, and that is what
+42next updates to at launch: a broken commit never reaches you.
 
 For exams, use [42exam.net](https://42exam.net/).
 

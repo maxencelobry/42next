@@ -1015,6 +1015,8 @@ class Copy:
         self.project = project
         self.keep = keep
         self.root = tempfile.mkdtemp(prefix=prefix)
+        if keep:
+            core.keep_temp(self.root)
         self.dir = os.path.join(self.root, "project")
         try:
             if source is not None:

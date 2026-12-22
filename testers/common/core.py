@@ -27,7 +27,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 # --------------------------------------------------------------------------
@@ -94,7 +96,8 @@ GROUP_IDS: set = set()
 
 
 def parse_args(description, groups):
-    """groups: list of (id, label). Handles --list itself and exits."""
+    """groups: list of (id, label). Handles --list itself and exits.
+    From here on, ctrl-c is handled by guard()."""
     global USE_COLOR
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--project", default=".")
@@ -126,6 +129,7 @@ def parse_args(description, groups):
         print("available: " + ", ".join(sorted(known)))
         sys.exit(2)
     args.project = os.path.abspath(args.project)
+    guard()
     return args
 
 
@@ -576,6 +580,157 @@ def install_hints(tools):
 
 
 # --------------------------------------------------------------------------
+# ctrl-c, closed terminal
+# --------------------------------------------------------------------------
+
+_STOPPING = threading.Event()   # nothing new starts once it is set
+_RUNNING: dict = {}     # pid -> weak reference to the Popen
+_TEMP: dict = {}        # temporary folders and files made by this run
+_KEPT: list = []        # the ones --keep leaves there
+
+
+def keep_temp(path):
+    """--keep: a stopped run leaves this folder too."""
+    _TEMP.pop(path, None)
+    _KEPT.append(path)
+
+
+def guard():
+    """Ctrl-C, a closed terminal or a kill stops the run at once: the
+    programs still running are killed, the temporary folders removed.
+
+    The groups run in threads, and leaving a thread pool waits for all of
+    its threads: unwinding the stack took seconds, while more compilers and
+    valgrinds were started. So every program and temporary folder is noted
+    when it is made, whatever tester makes it, and the handler ends the
+    process itself."""
+    if issubclass(subprocess.Popen, _Noted):
+        return                      # already installed
+    main_pid = os.getpid()
+    popen, mkdtemp, mkstemp = (subprocess.Popen, tempfile.mkdtemp,
+                               tempfile.mkstemp)
+
+    class Popen(_Noted, popen):
+        def __init__(self, *args, **kwargs):
+            if _STOPPING.is_set():
+                raise KeyboardInterrupt
+            super().__init__(*args, **kwargs)
+            _RUNNING[self.pid] = weakref.ref(self)
+            if _STOPPING.is_set():  # the handler did not see this one
+                self.kill()
+                raise KeyboardInterrupt
+
+    def noted_dir(*args, **kwargs):
+        if _STOPPING.is_set():
+            raise KeyboardInterrupt
+        path = mkdtemp(*args, **kwargs)
+        _TEMP[path] = True
+        return path
+
+    def noted_file(suffix=None, prefix=None, dir=None, text=False):
+        fd, path = mkstemp(suffix, prefix, dir, text)
+        if dir is None:     # elsewhere: in a noted folder, or kept
+            _TEMP[path] = True
+        return fd, path
+
+    def stop(signum, _frame):
+        if os.getpid() != main_pid:     # a child that has not exec'd yet
+            os._exit(128 + signum)
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        _STOPPING.set()
+        _end_programs(signum)
+        try:
+            sys.stdout.flush()
+        except (OSError, RuntimeError, ValueError):
+            pass                    # closed, or stopped inside a print
+        for _ in range(5):          # a thread may still write a last file
+            for path in list(_TEMP):
+                if _remove_temp(path):
+                    _TEMP.pop(path, None)
+            if not _TEMP:
+                break
+            time.sleep(0.05)
+        text = "".join(f"\nbuild directory kept: {p}" for p in _KEPT)
+        if signum == signal.SIGINT:
+            text += "\nstopped (ctrl-c)"
+        try:
+            os.write(1, (text + "\n").encode())
+        except OSError:
+            pass                    # the terminal is gone
+        os._exit(128 + signum)
+
+    subprocess.Popen = Popen
+    tempfile.mkdtemp, tempfile.mkstemp = noted_dir, noted_file
+    # one that is ignored stays ignored (nohup, a job in the background)
+    signals = [s for s in (getattr(signal, n, None)
+                           for n in ("SIGINT", "SIGTERM", "SIGHUP"))
+               if s is not None and signal.getsignal(s) != signal.SIG_IGN]
+    for sig in signals:
+        signal.signal(sig, stop)
+
+
+class _Noted:
+    """Marks the Popen of guard()."""
+
+
+def _end_programs(signum):
+    """SIGTERM (make stops what it started), then SIGKILL 0.3s later. After
+    ctrl-c, which the terminal sends to every program too, 0.2s first for
+    the ones that clean up after themselves (flake8)."""
+    procs = [p for p in (ref() for ref in list(_RUNNING.values()))
+             if p is not None and p.returncode is None]
+    if os.name != "posix":
+        for p in procs:
+            p.kill()
+        return
+    targets = []
+    for p in procs:
+        try:    # one started in its own session: with its children
+            own = os.getpgid(p.pid) == p.pid
+        except OSError:
+            continue
+        targets.append((p, os.killpg if own else os.kill))
+
+    def wait(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and any(p.poll() is None
+                                             for p, _ in targets):
+            time.sleep(0.01)
+
+    if signum == signal.SIGINT:
+        wait(0.2)
+    for p, kill in targets:
+        if kill is os.killpg or p.poll() is None:
+            with contextlib.suppress(OSError):
+                kill(p.pid, signal.SIGTERM)
+    wait(0.3)
+    for p, kill in targets:
+        # a dead leader can leave children in its group
+        if kill is os.killpg or p.poll() is None:
+            with contextlib.suppress(OSError):
+                kill(p.pid, signal.SIGKILL)
+
+
+def _remove_temp(path):
+    """Remove a temporary folder or file; True when it is gone."""
+    if os.path.isfile(path):
+        with contextlib.suppress(OSError):
+            os.remove(path)
+    else:
+        shutil.rmtree(path, ignore_errors=True)
+        if os.path.isdir(path):     # tests remove rights on some folders
+            for base, dirs, _ in os.walk(path):
+                for d in dirs:      # never through a link: the project
+                    full = os.path.join(base, d)
+                    if not os.path.islink(full):
+                        with contextlib.suppress(OSError):
+                            os.chmod(full, 0o700)
+            shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
+# --------------------------------------------------------------------------
 # display
 # --------------------------------------------------------------------------
 
@@ -702,6 +857,8 @@ class Workspace:
         self.project = project
         self.keep = keep
         self.root = tempfile.mkdtemp(prefix=prefix)
+        if keep:
+            keep_temp(self.root)
         self.dir = os.path.join(self.root, "project")
         try:
             if source is not None:
@@ -956,7 +1113,7 @@ def valgrind(cmd, cwd=None, stdin=b"", timeout=60, track_fds=False,
         return None, None
     fd, logfile = tempfile.mkstemp(prefix="42next-vg-")
     os.close(fd)
-    vg = ["valgrind", "--leak-check=full",
+    vg = ["valgrind", "--vgdb=no", "--leak-check=full",
           f"--track-origins={'yes' if origins else 'no'}",
           "--show-leak-kinds=definite,indirect",
           "--errors-for-leak-kinds=definite,indirect", f"--log-file={logfile}"]

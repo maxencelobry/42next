@@ -2329,6 +2329,7 @@ def main(argv=None):
     args = parse_cli(argv)
     color = False if args.no_color else (True if args.color else None)
     core = setup_core(color)
+    core.guard()        # ctrl-c
 
     if args.detect:
         print(json.dumps(detect(args.detect, args.spec), indent=2))

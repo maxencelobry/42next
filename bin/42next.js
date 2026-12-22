@@ -42,12 +42,61 @@ const paw = col(rgb('#3a5f99', 61));
 
 // ---------------------------------------------------------------- helpers
 
-const exists = (...p) => fs.existsSync(path.join(...p));
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const ls = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+// While detect() looks around it asks for hundreds of names in the same few
+// folders, and each question is slow on a Windows disk seen from WSL: each
+// folder is listed once and each file read once. Only during detect(): the
+// rest (watch, the menu...) always sees the disk as it is.
+let seen = null;
+// null: not looking around, or a folder that cannot be listed (ask the disk)
+function listing(d) {
+  if (!seen) return null;
+  if (!seen.dirs.has(d)) {
+    let list = null;
+    try { list = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') list = []; }
+    // low: a disk may ignore the case, so only a name absent in any case is absent
+    seen.dirs.set(d, list && { names: list.map((e) => e.name), low: new Set(list.map((e) => e.name.toLowerCase())), by: new Map(list.map((e) => [e.name, e])) });
+  }
+  return seen.dirs.get(d);
+}
+// what the listing of its folder says of `p`: an entry, false (absent) or
+// null (a link, another case, not listed: ask the disk)
+function entry(p) {
+  const l = listing(path.dirname(p));
+  if (!l) return null;
+  const n = path.basename(p);
+  if (!l.low.has(n.toLowerCase())) return false;
+  const e = l.by.get(n);
+  return e && !e.isSymbolicLink() ? e : null;
+}
+const exists = (d, ...p) => {
+  const full = path.join(d, ...p);
+  if (!seen || !p.length) return fs.existsSync(full);
+  // ex0/main.py: no need to look further when there is no ex0
+  const parts = path.join(...p).split(path.sep);
+  if (parts.length > 1 && parts[0] !== '..' && entry(path.join(d, parts[0])) === false) return false;
+  const e = entry(full);
+  return e === null ? fs.existsSync(full) : !!e;
+};
+const isDir = (p) => {
+  // only when its folder is already listed: listing the parents of the
+  // start folder just for this would cost more than one stat
+  const e = seen && seen.dirs.has(path.dirname(p)) ? entry(p) : null;
+  if (e !== null) return e && e.isDirectory();
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+};
+const ls = (d) => {
+  const l = listing(d);
+  if (l) return l.names;
+  try { return fs.readdirSync(d); } catch { return []; }
+};
 // regular files only (a named pipe would block the open), at most 4 MB
-const read = (p) => {
+const readDisk = (p) => {
   try { const st = fs.statSync(p); return st.isFile() && st.size <= 4 << 20 ? fs.readFileSync(p, 'utf8') : ''; } catch { return ''; }
+};
+const read = (p) => {
+  if (!seen) return readDisk(p);
+  if (!seen.files.has(p)) seen.files.set(p, entry(p) === false ? '' : readDisk(p));
+  return seen.files.get(p);
 };
 const subdirs = (d) => ls(d).filter((n) => !n.startsWith('.') && n !== 'node_modules' && isDir(path.join(d, n))).map((n) => path.join(d, n));
 const short = (p) => (p.startsWith(HOME) ? '~' + p.slice(HOME.length) : p);
@@ -235,6 +284,10 @@ function isB2brVm() {
 // Look around `start`: itself, its parents (when run from ex3/ or src/), its
 // children and grandchildren (when run from ~/doc/cc/libft with the repo inside).
 function detect(start) {
+  seen = { dirs: new Map(), files: new Map() };
+  try { return lookAround(start); } finally { seen = null; }
+}
+function lookAround(start) {
   const dirs = new Set([start]);
   let p = start;
   // 5 levels up: Inception's srcs/requirements/nginx/conf is 4 below the root
@@ -343,13 +396,16 @@ function runTester(p, only = [], extra = [], env = {}) {
   if (venv) console.log(dim(` python of ${short(venv.where)}`));
   if (process.env.NEXT_DEBUG) console.log(dim(`$ ${py} ${args.join(' ')}`));
   // ctrl-c goes to the tester only: it stops, cleans up, and the menu stays
+  // (a closed terminal too: runJob then removes its own files)
   const ignore = () => {};
   process.on('SIGINT', ignore);
+  process.on('SIGHUP', ignore);
   const r = spawnSync(py, args, { stdio: 'inherit', env: { ...process.env, ...env } });
   process.off('SIGINT', ignore);
+  process.off('SIGHUP', ignore);
   if (r.error) noPython();
   if (r.status === 0) askStar();
-  return r.status ?? (r.signal === 'SIGINT' ? 130 : 2);
+  return r.status ?? ({ SIGINT: 130, SIGHUP: 129 }[r.signal] || 2);
 }
 
 // A job is what to run: { only: [ids], extra: [flags], commit: bool, keep: bool }.
@@ -434,6 +490,7 @@ function runJob(p, job, menu = true) {
     fs.rmSync(out, { force: true });
   } catch { /* no result file */ }
   try { result = JSON.parse(read(resFile)); fs.rmSync(resFile, { force: true }); } catch { /* the tester stopped early */ }
+  if (status === 129) process.exit(129);   // the terminal was closed
   const prev = (lastJob(p.dir) || {}).result || null;
   if (status !== 130) saveJob(p.dir, job, status === 0 ? [] : failed, result);
   return { status, failed, result, prev };

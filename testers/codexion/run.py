@@ -1182,7 +1182,7 @@ def num(pattern, text):
 def valgrind(ctx, argv, origins):
     fd, logfile = tempfile.mkstemp(prefix="vg-", dir=ctx.ws.root)
     os.close(fd)
-    prog = ["valgrind", "--leak-check=full",
+    prog = ["valgrind", "--vgdb=no", "--leak-check=full",
             f"--track-origins={'yes' if origins else 'no'}",
             "--show-leak-kinds=definite,indirect",
             "--errors-for-leak-kinds=definite,indirect",

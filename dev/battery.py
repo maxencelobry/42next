@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -511,13 +512,14 @@ class MutationError(Exception):
 class Case:
     def __init__(self, name, project, tester, args=(), mutate=None,
                  want=(), never=(), max_s=None, env=None, rc=None,
-                 base=False, cli=None):
+                 base=False, cli=None, stop=None):
         self.name, self.project, self.tester = name, project, tester
         self.args, self.mutate = list(args), mutate
         self.want, self.never = list(want), list(never)
         self.max_s, self.env, self.rc = max_s, env or {}, rc
         self.base = base        # compare the RESULT line with baseline.json
         self.cli = cli          # run bin/42next.js with these words instead
+        self.stop = stop        # send this signal once a build has started
 
 
 def cases():
@@ -1024,7 +1026,26 @@ def cases():
         add(Case(f"{tester} on an empty folder", "", tester,
                  want=[r"\S"], never=[r"^RESULT \d+/\d+  all checks passed"]))
 
+    # ------------------------------------------------------------ stopped
+    # the build of SLOW_MAKEFILE sleeps for a minute: the run must end at
+    # once, with no program nor temporary folder left (run_stopped)
+    for sig, name, code in ((signal.SIGINT, "ctrl-c", 130),
+                            (signal.SIGHUP, "closed terminal", 129),
+                            (signal.SIGTERM, "kill", 143)):
+        add(Case(f"{name} stops the tester at once", "", "libft",
+                 mutate=slow_libft, stop=sig, rc=code))
+    add(Case("ctrl-c with --keep leaves the build folder", "", "libft",
+             ["--keep"], mutate=slow_libft, stop=signal.SIGINT, rc=130,
+             want=[r"^build directory kept: "]))
+    for sig, name, code in ((signal.SIGINT, "ctrl-c", 130),
+                            (signal.SIGHUP, "closed terminal", 129)):
+        add(Case(f"cli commit: {name}", "", None, cli=["commit"],
+                 mutate=lambda d: (slow_libft(d), git_commit(d)),
+                 stop=sig, rc=code))
+
     # ------------------------------------------------------------ CLI
+    add(Case("cli finds a project through links", "", None, cli=["list"],
+             mutate=linked_maze, want=[r"^A-Maze-ing · "], rc=0))
     add(Case("cli help", None, None, cli=["help"], want=[r"42next failed"],
              rc=0))
     add(Case("cli lint on a Python project", "ft_growing_code", None,
@@ -1037,6 +1058,33 @@ def cases():
              mutate=lambda d: remove(d + "/libft.h"),
              want=[r"^libft ", r"OK ft_strlen:"]))
     return out
+
+
+SLOW_MAKEFILE = ("NAME = libft.a\n\nall: $(NAME)\n\n$(NAME):\n"
+                 "\t@touch started\n\t@sleep 60\n\n"
+                 "clean:\n\nfclean: clean\n\nre: fclean all\n")
+
+
+def slow_libft(d):
+    write(d + "/libft.h", "int\tft_isdigit(int c);\n")
+    write(d + "/ft_isdigit.c", HDR + "\nint\tft_isdigit(int c)\n{\n"
+          "\treturn (c >= '0' && c <= '9');\n}\n")
+    write(d + "/Makefile", SLOW_MAKEFILE)
+
+
+def git_commit(d):
+    for cmd in (["init", "-q"], ["add", "-A"],
+                ["-c", "user.name=t", "-c", "user.email=t@t", "commit",
+                 "-q", "-m", "first"]):
+        subprocess.run(["git", "-C", d, *cmd], check=True,
+                       capture_output=True)
+
+
+def linked_maze(d):
+    os.makedirs(d + "/shared")
+    os.makedirs(d + "/repo")
+    write(d + "/shared/maze.py", "print()\n")
+    os.symlink("../shared/maze.py", d + "/repo/a_maze_ing.py")
 
 
 def spec(name):
@@ -1106,6 +1154,56 @@ def tester_cmd(tester):
     return [sys.executable, "-B", os.path.join(TESTERS, path)]
 
 
+def programs_of(tag):
+    """The running programs whose environment holds tag (Linux only)."""
+    found = []
+    for pid in os.listdir("/proc") if os.path.isdir("/proc") else ():
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                if tag.encode() in fh.read():
+                    with open(f"/proc/{pid}/comm", encoding="utf-8") as fh2:
+                        found.append(fh2.read().strip())
+        except OSError:
+            pass            # not a process, ended, or not ours
+    return found
+
+
+def run_stopped(case, cmd, cwd, env, errs):
+    """Run cmd, send case.stop once the build has started. (out, rc)."""
+    tmp = env["TMPDIR"]
+    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, env=env, start_new_session=True)
+    end = time.time() + 60
+    while time.time() < end and p.poll() is None and not any(
+            "started" in files for _, _, files in os.walk(tmp)):
+        time.sleep(0.05)
+    if p.poll() is not None or time.time() >= end:
+        errs.append("the build never started")
+    t = time.time()
+    # a terminal sends it to every program of the run, kill to one
+    if case.stop == signal.SIGTERM:
+        p.terminate()
+    elif p.poll() is None:
+        os.killpg(p.pid, case.stop)
+    try:
+        out = p.communicate(timeout=20)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out = p.communicate()[0]
+        errs.append("still running 20s after the signal")
+    if time.time() - t > 3:
+        errs.append(f"took {time.time() - t:.1f}s to stop")
+    time.sleep(0.3)
+    left = programs_of(tmp)
+    if left:
+        errs.append(f"programs still running: {', '.join(left)}")
+    files = os.listdir(tmp)
+    if bool(files) != ("--keep" in case.args):
+        errs.append(f"left in the temporary folder: {files}")
+    return out, p.returncode
+
+
 def run_case(case, projects, baseline, work, logs):
     """(status, line, result): status PASS / FAIL / SKIP."""
     if case.project and case.project not in projects:
@@ -1137,15 +1235,20 @@ def run_case(case, projects, baseline, work, logs):
         cmd = [*tester_cmd(case.tester), "--project", d, "--no-color",
                *case.args]
         cwd = work
+    errs = []
     t = time.time()
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                           env=env, timeout=900)
-        out, rc = p.stdout + p.stderr, p.returncode
+        if case.stop:
+            env["TMPDIR"] = os.path.join(work, "tmp-" + os.path.basename(d))
+            os.makedirs(env["TMPDIR"])
+            out, rc = run_stopped(case, cmd, cwd, env, errs)
+        else:
+            p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                               env=env, timeout=900)
+            out, rc = p.stdout + p.stderr, p.returncode
     except subprocess.TimeoutExpired as exc:
         out, rc = f"{exc.stdout or ''}{exc.stderr or ''}", None
     dt = time.time() - t
-    errs = []
     if rc is None:
         errs.append("still running after 900s")
     for w in case.want:
@@ -1195,6 +1298,8 @@ def short_result(line):
 
 
 def main():
+    # started in the background, it ignores ctrl-c, and so would the testers
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("projects", nargs="+", help="folders with 42 projects")
     ap.add_argument("--only", default="", help="cases whose name has this")

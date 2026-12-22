@@ -1301,7 +1301,7 @@ def group_files(ctx):
     def in_git(rel):
         return tracked is None or rel in tracked
 
-    def present(name, quote, exact_hint=True):
+    def present(name, quote):
         ok = name in names
         alt = [n for n in names if n.lower() == name.lower() and n != name]
         got = None

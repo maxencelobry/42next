@@ -123,7 +123,10 @@ import sys
 def main():
     cfg = json.load(open(sys.argv[1])) if len(sys.argv) > 1 else {}
     mb = cfg.get("max_memory_mb", 512)
-    resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
+    except (ValueError, OSError):
+        pass    # macOS refuses it
 
     def stop(*_):
         raise TimeoutError("timed out")
@@ -831,6 +834,10 @@ def cases():
                    r"this map is 4 \(exact search: 3 cannot be reached\)",
                    r"WARN maps/easy/wide\.txt: 4 turns, 1 possible$"],
              never=[r"^ *KO "]))
+    add(Case("flyin a big map gets its exact best quickly", "", "flyin",
+             ["--only", "maps"], mutate=big_map, max_s=60,
+             want=[r"WARN maps/grid\.txt: 2100 turns, 30 possible$"],
+             never=[r"^ *KO "]))
     add(Case("codexion v1.4 Makefile in coders/ is KO, older subject", "",
              "codexion", ["--only", "files"], mutate=codexion_fake,
              want=[r"KO +Makefile at the root of the repository",
@@ -1044,6 +1051,17 @@ def cases():
                  stop=sig, rc=code))
 
     # ------------------------------------------------------------ CLI
+    # a file touched since the commit: git would refresh its index
+    add(Case("cli commit leaves the git index alone", "", None,
+             cli=["commit", "files"],
+             mutate=lambda d: (slow_libft(d), git_commit(d),
+                               os.utime(d + "/libft.h", (1, 1))),
+             want=[r"testing the last commit"]))
+    add(Case("the repository checks leave the git index alone", "", "libft",
+             ["--only", "repo"],
+             mutate=lambda d: (slow_libft(d), git_commit(d),
+                               os.utime(d + "/libft.h", (1, 1))),
+             want=[r"== repo"]))
     add(Case("cli finds a project through links", "", None, cli=["list"],
              mutate=linked_maze, want=[r"^A-Maze-ing · "], rc=0))
     add(Case("cli help", None, None, cli=["help"], want=[r"42next failed"],
@@ -1073,11 +1091,34 @@ def slow_libft(d):
 
 
 def git_commit(d):
-    for cmd in (["init", "-q"], ["add", "-A"],
-                ["-c", "user.name=t", "-c", "user.email=t@t", "commit",
-                 "-q", "-m", "first"]):
-        subprocess.run(["git", "-C", d, *cmd], check=True,
-                       capture_output=True)
+    # no maintenance: git goes on with it in the background after the
+    # commit, and its lock file comes and goes in .git
+    git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t",
+           "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+        subprocess.run(git + args, check=True, capture_output=True)
+
+
+def big_map(d, w=20, h=10, drones=100):
+    """A grid of 200 zones; the program sends the drones one by one."""
+    cells = [(x, y) for x in range(w) for y in range(h)]
+    lines = [f"nb_drones: {drones}", "start_hub: s 0 0",
+             f"end_hub: e {w + 1} 0"]
+    lines += [f"hub: z{x}_{y} {x + 1} {y}" for x, y in cells]
+    lines += [f"connection: s-z0_{y}" for y in range(h)]
+    lines += [f"connection: z{w - 1}_{y}-e" for y in range(h)]
+    lines += [f"connection: z{x}_{y}-z{x + 1}_{y}" for x, y in cells
+              if x + 1 < w]
+    lines += [f"connection: z{x}_{y}-z{x}_{y + 1}" for x, y in cells
+              if y + 1 < h]
+    os.makedirs(d + "/maps")
+    write(d + "/maps/grid.txt", "\n".join(lines) + "\n")
+    write(d + "/fly.py", "import sys\n\nif __name__ == \"__main__\":\n"
+          "    open(sys.argv[1]).close()\n"
+          f"    for d in range(1, {drones + 1}):\n"
+          f"        for x in range({w}):\n"
+          "            print(f\"D{d}-z{x}_0\")\n"
+          "        print(f\"D{d}-e\")\n")
 
 
 def linked_maze(d):
@@ -1099,9 +1140,7 @@ def git_sub_project(d):
     for n in os.listdir(d):
         if n != "proj":
             shutil.move(os.path.join(d, n), os.path.join(proj, n))
-    git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t"]
-    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
-        subprocess.run(git + args, check=True, capture_output=True)
+    git_commit(d)
 
 
 def empty_first(d, py):
@@ -1114,21 +1153,20 @@ def empty_first(d, py):
 
 # ---------------------------------------------------------------- running
 
-def tree_hash(d):
-    h = hashlib.md5()
-    for root, dirs, files in os.walk(d):
-        dirs.sort()
-        for f in sorted(files):
+def tree_files(d):
+    """{path: md5 of its content} for every file under d."""
+    out = {}
+    for root, _, files in os.walk(d):
+        for f in files:
             p = os.path.join(root, f)
-            h.update(p.encode())
+            h = hashlib.md5()
             if os.path.islink(p):
                 h.update(os.readlink(p).encode())
-                continue
-            if not os.path.isfile(p):
-                continue        # a named pipe would block the open
-            with open(p, "rb") as fh:
-                h.update(fh.read())
-    return h.hexdigest()
+            elif os.path.isfile(p):     # a named pipe would block the open
+                with open(p, "rb") as fh:
+                    h.update(fh.read())
+            out[os.path.relpath(p, d)] = h.hexdigest()
+    return out
 
 
 def find_projects(roots):
@@ -1220,7 +1258,7 @@ def run_case(case, projects, baseline, work, logs):
     except MutationError as exc:
         return "FAIL", (f"FAIL  {case.name}\n      the injected bug no "
                         f"longer applies: {exc}"), None
-    before = tree_hash(d)
+    before = tree_files(d)
     env = dict(os.environ, NO_COLOR="1", NEXT_NO_UPDATE="1", **case.env)
     env.pop("NEXT42_FAILED", None)
     if case.cli is not None:
@@ -1266,8 +1304,12 @@ def run_case(case, projects, baseline, work, logs):
     # tracebacks are quoted indented, as WARN / KO details)
     if re.search(r"^Traceback \(most recent call last\):", out, re.M):
         errs.append("Traceback in the output (42next crashed)")
-    if tree_hash(d) != before:
-        errs.append("the project copy was modified")
+    after = tree_files(d)
+    if after != before:
+        changed = sorted(p for p in {*before, *after}
+                         if before.get(p) != after.get(p))
+        errs.append("the project copy was modified: "
+                    + ", ".join(changed[:5]))
     res = re.findall(r"^RESULT .*$", out, re.M)
     result = res[-1] if res else None
     if case.base:

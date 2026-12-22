@@ -312,7 +312,6 @@ PORT_MARK = "@@42NEXT_PORT@@"
 SENTINEL = "61917"
 REPLY_TIMEOUT = 3.0
 EVENT_TIMEOUT = 2.0
-NAMES = ("alice", "bobby", "carol", "david", "ellen", "frank", "grace")
 
 # Python ignores SIGPIPE and SIGXFSZ, and exec keeps an ignored signal:
 # the student's program gets the default handlers back (a server that does
@@ -1903,7 +1902,6 @@ class Prep:
         self.launch = None      # Launch for run-server
         self.server_why = None  # why no server
         self.greets = True
-        self.probe_ports = None
         self.map = None
         self.map_why = None
         self.probe_status = None

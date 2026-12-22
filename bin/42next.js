@@ -100,9 +100,10 @@ const read = (p) => {
 };
 const subdirs = (d) => ls(d).filter((n) => !n.startsWith('.') && n !== 'node_modules' && isDir(path.join(d, n))).map((n) => path.join(d, n));
 const short = (p) => (p.startsWith(HOME) ? '~' + p.slice(HOME.length) : p);
-// git in `dir`: a missing git gives status null and empty output, never a throw
+// git in `dir`: a missing git gives status null and empty output, never a throw.
+// Without the optional locks: `git status` would rewrite the project's .git/index
 const gitIn = (dir, a, o = {}) => {
-  const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', ...o });
+  const r = spawnSync('git', ['--no-optional-locks', '-C', dir, ...a], { encoding: 'utf8', ...o });
   return { ...r, stdout: r.stdout || '', stderr: r.stderr || '' };
 };
 

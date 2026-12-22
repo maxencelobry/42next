@@ -458,7 +458,6 @@ class Replay:
         self.turns = 0
         self.paths = {}         # id -> [zones]
         self.delivered = 0
-        self.reading = ""
         # restricted moves: [turn it leaves, drone, how it is printed when
         # not as the subject says (else None), v1.2 form]
         self.forms = []
@@ -649,18 +648,17 @@ def replay(m, turns, arrival):
 def best_replay(m, moves):
     """The reading of the output that breaks no rule (else the one that
     goes furthest)."""
-    readings = [("leave", moves.turns, False)]
+    readings = [(moves.turns, False)]
     restricted = any(m.kind(z) == "restricted" for z in m.zones)
     if restricted:
-        readings.append(("arrive", moves.turns, True))
+        readings.append((moves.turns, True))
     if not moves.labelled and moves.blank_turns != moves.turns:
-        readings.append(("leave+blank", moves.blank_turns, False))
+        readings.append((moves.blank_turns, False))
         if restricted:
-            readings.append(("arrive+blank", moves.blank_turns, True))
+            readings.append((moves.blank_turns, True))
     out = None
-    for name, turns, arrival in readings:
+    for turns, arrival in readings:
         r = replay(m, turns, arrival)
-        r.reading = name
         if r.err is None:
             return r
         if out is None or r.err[0] > out.err[0]:
@@ -1405,12 +1403,12 @@ TARGETS = [
 # the v1.2 maps with another number of drones
 OLD_TARGETS = [("easy", r"fork", 3), ("medium", r"priority", 4)]
 CHALLENGER = 45
-# a map file bigger than this (zones x turns) gets no exact search
+# a map file that needs a bigger network (nodes) gets no exact search
 FLOW_LIMIT = 60000
 
 
 class _Flow:
-    """A small min-cost flow (successive shortest paths)."""
+    """A small flow network, with costs."""
 
     def __init__(self):
         self.g = []
@@ -1424,47 +1422,108 @@ class _Flow:
         self.g[b].append([a, 0, len(self.g[a]) - 1, -cost])
         return a, len(self.g[a]) - 1
 
+    def fill(self, s, t, need, dist=None):
+        """Send up to `need` units from s to t, whatever the cost (Dinic);
+        with dist, only along the cheapest paths. How many went through."""
+        g = self.g
+        total = 0
+        while total < need:
+            level = [-1] * len(g)
+            level[s] = 0
+            queue = collections.deque([s])
+            while queue and level[t] < 0:
+                u = queue.popleft()
+                for v, cap, _, cost in g[u]:
+                    if cap > 0 and level[v] < 0 and (
+                            dist is None or dist[v] == dist[u] + cost):
+                        level[v] = level[u] + 1
+                        queue.append(v)
+            if level[t] < 0:
+                break
+            at = [0] * len(g)       # the next edge to try from each node
+            path = []
+            u = s
+            while total < need:
+                if u == t:
+                    push = min(need - total, min(e[1] for e in path))
+                    for e in path:
+                        e[1] -= push
+                        g[e[0]][e[2]][1] += push
+                    total += push
+                    path, u = [], s
+                elif at[u] < len(g[u]):
+                    e = g[u][at[u]]
+                    if e[1] > 0 and level[e[0]] == level[u] + 1 and (
+                            dist is None or dist[e[0]] == dist[u] + e[3]):
+                        path.append(e)
+                        u = e[0]
+                    else:
+                        at[u] += 1
+                elif path:          # a dead end: back one node
+                    e = path.pop()
+                    u = g[e[0]][e[2]][0]
+                    at[u] += 1
+                else:
+                    break
+        return total
+
     def run(self, s, t, need):
+        """The same at the lowest cost: the cheapest paths first."""
         total = 0
         while total < need:
             dist = [None] * len(self.g)
-            prev = [None] * len(self.g)
             dist[s] = 0
             queue = collections.deque([s])
             queued = {s}
             while queue:
                 u = queue.popleft()
                 queued.discard(u)
-                for i, (v, cap, _, cost) in enumerate(self.g[u]):
+                for v, cap, _, cost in self.g[u]:
                     if cap > 0 and (dist[v] is None
                                     or dist[u] + cost < dist[v]):
                         dist[v] = dist[u] + cost
-                        prev[v] = (u, i)
                         if v not in queued:
                             queued.add(v)
                             queue.append(v)
             if dist[t] is None:
                 break
-            v = t
-            while v != s:
-                u, i = prev[v]
-                e = self.g[u][i]
-                e[1] -= 1
-                self.g[v][e[2]][1] += 1
-                v = u
-            total += 1
+            total += self.fill(s, t, need - total, dist)
         return total
 
 
-def _time_flow(m, turns):
+def _turns_from(m, start, back=False):
+    """{zone: fewest turns from start to it (back: from it to start)} for
+    a drone alone."""
+    near = collections.defaultdict(list)
+    for a, b in (tuple(key) for key in m.links):
+        near[a].append(b)
+        near[b].append(a)
+    dist = {start: 0}
+    todo = collections.deque([start])
+    while todo:
+        u = todo.popleft()
+        for v in near[u]:
+            if "blocked" in (m.kind(u), m.kind(v)):
+                continue
+            into = m.kind(u if back else v)
+            d = dist[u] + (2 if into == "restricted" else 1)
+            if v not in dist or d < dist[v]:
+                dist[v] = d
+                todo.append(v)
+    return dist
+
+
+def _time_flow(m, turns, there, back):
     """The drones as a flow over `turns` turns: a node per zone and turn
     (its max_drones), a move costs 1 and uses its connection on the turn
-    the drone leaves, a restricted zone is reached a turn later."""
+    the drone leaves, a restricted zone is reached a turn later. Only the
+    turns when a drone can be in a zone and still arrive in time: there
+    and back are the turns from the start and to the end."""
     f = _Flow()
-    zones = [z for z in m.zones if m.kind(z) != "blocked"]
+    zones = [z for z in there if z in back]
     inn, out = {}, {}
-    for t in range(turns + 1):
-        for z in zones:
+    for z in zones:
+        for t in range(there[z], turns - back[z] + 1):
             inn[z, t], out[z, t] = f.node(), f.node()
             f.edge(inn[z, t], out[z, t],
                    m.nb if z in (m.start, m.end) else m.cap(z))
@@ -1474,12 +1533,13 @@ def _time_flow(m, turns):
     moves = {}
     for t in range(turns):
         for z in zones:
-            f.edge(out[z, t], inn[z, t + 1], m.nb)
+            if (z, t) in out and (z, t + 1) in inn:
+                f.edge(out[z, t], inn[z, t + 1], m.nb)
         for key, cap in m.links.items():
             a, b = tuple(key)
             for u, v in ((a, b), (b, a)):
                 cost = 2 if m.kind(v) == "restricted" else 1
-                if "blocked" in (m.kind(u), m.kind(v)) or t + cost > turns:
+                if (u, t) not in out or (v, t + cost) not in inn:
                     continue
                 moves[f.edge(out[u, t], inn[v, t + cost], cap, 1)] = \
                     (u, v, t + 1, key)
@@ -1516,17 +1576,36 @@ def fewest_turns(m, upper):
     many turns replays clean) by an exact search between the shortest path
     and `upper` (a valid output already took that many); (None, False) for
     a map too big."""
-    if 2 * len(m.zones) * (upper + 1) > FLOW_LIMIT:
-        return None, False
-    low = 1
+    there, back = _turns_from(m, m.start), _turns_from(m, m.end, True)
+
+    def size(turns):
+        return 2 * sum(max(0, turns - there[z] - back[z] + 1)
+                       for z in there if z in back)
+
+    def enough(turns):
+        f, s, t, _ = _time_flow(m, turns, there, back)
+        return f.fill(s, t, m.nb) == m.nb
+
+    # up from the shortest path first, in growing steps: `upper` can be far
+    # above the answer (drones sent one by one), and a big network is slow
+    low = there[m.end]
+    step = 1
+    while low < upper:
+        turns = min(low + step - 1, upper)
+        if size(turns) > FLOW_LIMIT:
+            return None, False
+        if turns == upper or enough(turns):
+            upper = turns
+            break
+        low = turns + 1
+        step *= 2
     while low < upper:
         mid = (low + upper) // 2
-        f, s, t, _ = _time_flow(m, mid)
-        if f.run(s, t, m.nb) == m.nb:
+        if enough(mid):
             upper = mid
         else:
             low = mid + 1
-    f, s, t, moves = _time_flow(m, upper)
+    f, s, t, moves = _time_flow(m, upper, there, back)
     f.run(s, t, m.nb)
     r = best_replay(m, Moves(_flow_output(m, upper, f, moves)))
     return upper, not r.err and r.turns == upper

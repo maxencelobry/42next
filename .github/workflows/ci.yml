@@ -34,7 +34,7 @@ jobs:
         run: flake8 testers dev
       - name: mypy, on each tester
         run: |
-          for f in testers/*/run.py testers/py/run_tests.py dev/battery.py; do
+          for f in testers/*/run.py testers/common/*.py testers/py/run_tests.py dev/battery.py; do
             echo "::group::$f"
             mypy --cache-dir /tmp/mypy --ignore-missing-imports "$f"
             echo "::endgroup::"
@@ -79,32 +79,47 @@ jobs:
           { NEXT_NO_UPDATE=1 node "$GITHUB_WORKSPACE/bin/42next.js" list || [ $? -eq 2 ]; } | grep > /dev/null "No 42 project found"
 
   battery:
-    name: Battery (every tester, with injected bugs)
-    runs-on: ubuntu-latest
+    name: Battery on ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.9" }    # the oldest promised
+          - { os: macos-latest, python: "3.13" }    # no valgrind there
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - name: tools the testers use
+      - name: valgrind
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq valgrind build-essential
-          pipx install norminette
-          pip install flake8 mypy
+      - name: Python ${{ matrix.python }} (uv) and the tools the testers use
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv venv -q --python "${{ matrix.python }}" "$RUNNER_TEMP/venv"
+          uv pip install -q --python "$RUNNER_TEMP/venv/bin/python" flake8 mypy
+          uv tool install -q norminette
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       # No student project here (the logs of a public repository are
       # public): the cases that need one are skipped, the full battery runs
       # on the owner's machine before each push.
       - name: battery
-        run: mkdir -p "$HOME/none" && python3 -I dev/battery.py "$HOME/none" 2>&1 | tee battery.log
+        shell: bash     # with pipefail: tee must not hide a failure
+        run: |
+          python3 --version
+          mkdir -p "$HOME/none" && python3 -I dev/battery.py "$HOME/none" 2>&1 | tee battery.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: battery-log
+          name: battery-log-${{ matrix.os }}-${{ matrix.python }}
           path: battery.log
 
   install:

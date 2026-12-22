@@ -1651,7 +1651,9 @@ def _cap(names, limit=8):
 
 
 def _git_lines(args, project):
-    res = run(["git", "-c", "core.quotepath=off"] + args, cwd=project,
+    # no optional locks: git status would rewrite the project's .git/index
+    res = run(["git", "--no-optional-locks", "-c", "core.quotepath=off"]
+              + args, cwd=project,
               timeout=30)
     if res.rc != 0:
         return None

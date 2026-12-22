@@ -1186,7 +1186,6 @@ class Env:
         self.user_mode = False
         self.python: Optional[str] = None
         self.install_status = "skip"     # ok / ko / skip / norule
-        self.install_cmd = "make install"
         self.install_out = ""
         self.missing: List[str] = []
         self.backend: Optional[str] = None
@@ -1348,8 +1347,6 @@ class Env:
         if os.path.isfile(os.path.join(self.ws.dir, "pyproject.toml")) \
                 and not steps:
             steps.append(pip + ["."])
-        self.install_cmd = " ; ".join(" ".join(s[2:]) for s in steps) \
-            or "(nothing to install)"
         outs = []
         for s in steps:
             res = core.run(s, cwd=self.ws.dir, env=self.base_env(),

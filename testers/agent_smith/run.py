@@ -68,6 +68,7 @@ import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -685,6 +686,14 @@ def msg_text(content):
     return content if isinstance(content, str) else ""
 
 
+class LocalServer(ThreadingHTTPServer):
+    """Without the name lookup of its own address (35s on some Macs)."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Provider:
     """OpenAI-compatible chat completions on 127.0.0.1, scripted answers."""
 
@@ -705,7 +714,7 @@ class Provider:
             def do_POST(self):
                 provider.post(self)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever,
@@ -962,7 +971,7 @@ class McpHttp:
             def do_POST(self):
                 srv.post(self)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/mcp"
         threading.Thread(target=self.server.serve_forever,
@@ -1164,7 +1173,6 @@ class Ctx:
         self.cache = {}
         self.slots = threading.BoundedSemaphore(max(2, os.cpu_count() or 2))
         text = read_text(src.path("pyproject.toml"))
-        self.pyproject_text = text
         self.toml = load_toml(text) if text else None
         self.python, self.python_name, self.venv = find_python(args.project)
         self.version = None

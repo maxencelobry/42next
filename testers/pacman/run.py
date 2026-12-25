@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""42next - Pacman tester (subject v1.5).
+"""42next - Pacman tester (subject v1.0.0, same text as v1.5).
 
     python3 -B run.py --project DIR [--only g1,g2] [--list] [--quick]
                       [--verbose] [--keep] [--no-color]
@@ -85,7 +85,7 @@ MYPY_FLAGS = ["--warn-return-any", "--warn-unused-ignores",
               "--check-untyped-defs"]
 REQUIRED_RULES = ["install", "run", "debug", "clean", "lint"]
 
-# Sentences of the subject (v1.5) behind every KO / WARN.
+# Sentences of the subject (v1.0.0) behind every KO / WARN.
 Q = {
     "usage": '"$> python3 pac-man.py config.json"',
     "one_arg": '"It must take exactly one argument: a configuration file."',
@@ -3394,7 +3394,7 @@ def main() -> int:
     if not os.path.isdir(args.project):
         print(core.red(f"project directory not found: {args.project}"))
         return 2
-    core.header("Pacman", args.project, subject="1.5",
+    core.header("Pacman", args.project, subject="1.0.0 (same as 1.5)",
                 note="runtime checks: headless, in a temporary copy and "
                      "venv", verbose=args.verbose)
     # one local copy, read by the checks and copied again when needed

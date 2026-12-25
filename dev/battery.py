@@ -849,10 +849,11 @@ def cases():
              want=[r"KO +README.md written in English", r"older subject",
                    r"run: \./codexion "],
              never=[r"KO +Makefile at the root", r"cd coders"]))
-    add(Case("pacman v1.5 sound and joystick have no MLX equivalent", "",
+    add(Case("pacman v1.0.0 sound and joystick have no MLX equivalent", "",
              "pacman", ["--only", "source"],
              mutate=lambda d: write(d + "/pac-man.py", PACMAN_NO_MLX),
-             want=[r"WARN +sound: no MLX equivalent \(pygame\.mixer\.Sound",
+             want=[r"Pacman +subject v1\.0\.0 \(same as 1\.5\)",
+                   r"WARN +sound: no MLX equivalent \(pygame\.mixer\.Sound",
                    r"WARN +joystick / gamepad: no MLX equivalent"],
              never=[r"pygame\.mixer\.quit", r"pygame\.draw"]))
     add(Case("agent_smith v1.3 REPL: exit, a directory next to the allowed "
